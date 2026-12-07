@@ -37,7 +37,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
 /**
- * Appli de TEST: affiche grok.com en plein écran dans la WebView du système (celle de la montre
+ * Appli de TEST : affiche grok.com en plein écran dans la WebView du système (celle de la montre
  * est en version 109) et journalise tout ce qui peut empêcher le site de marcher :
  * erreurs de chargement, erreurs JavaScript, permission du micro, fenêtres de connexion (popups).
  *
