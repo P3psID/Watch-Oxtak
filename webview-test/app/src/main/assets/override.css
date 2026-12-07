@@ -1,0 +1,69 @@
+/*
+ * Couche de style WatchAI, appliquée par-dessus grok.com à chaque visite.
+ * Les classes du site sont des hachages instables : on ne s'appuie QUE sur nos propres repères
+ * (.wa-hide, .wa-wrap) que dom-tweaks.js pose sur les bons éléments, repérés par leur texte.
+ */
+
+/* 1. Pas d'animations : durées quasi nulles plutôt que « none », pour que les événements
+      animationend / transitionend arrivent quand même (sinon des fenêtres peuvent rester coincées). */
+*, *::before, *::after {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* 2. Effets coûteux pour un petit processeur. */
+*, *::before, *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 3. Bandeau « View in the Grok app / Open Grok ». */
+.wa-hide {
+  display: none !important;
+}
+
+/* 3b. Interface simplifiée pour la montre. Ici on cible par attributs d'accessibilité
+      (aria-label, data-testid), plus stables que les classes hachées, et en CSS pur : rien à
+      réappliquer quand React redessine la page.
+      - « Grok Bot » (offre Premium) et « Private » dans l'en-tête ;
+      - le « + » (pièces jointes : jamais sur une montre) ;
+      - le choix du modèle (on reste sur « Fast »). */
+header button[aria-label*="Grok Bot"],
+header button[aria-label*="Private"],
+form button[data-testid="attach-button"],
+form button[aria-label^="Model:"] {
+  display: none !important;
+}
+
+/* 3c. Bandeau « View in the Grok app / Open Grok » : masqué en CSS pur dès le chargement (le
+      bouton de fermeture a un aria-label stable ; :has() existe depuis Chromium 105). dom-tweaks.js
+      garde son repérage par le texte en secours si ce libellé change. */
+div:has(> div > button[aria-label*="open-in-app banner"]) {
+  display: none !important;
+}
+
+/* 3d. Texte indicatif de la zone de saisie (« Ask anything… (AI Agent) », tronqué sur la montre) :
+      rendu transparent plutôt que supprimé, car il est géré par la page. */
+textarea::placeholder {
+  color: transparent !important;
+  opacity: 0 !important;
+}
+
+/* 3e. Suggestions (« Create an image », « Check email and calendar »…) : inutiles sur une montre. */
+[role="list"][aria-label="Suggested"] {
+  display: none !important;
+}
+
+/* 4. Texte du bas (« By messaging Grok, you agree to our Terms… ») : retour à la ligne, centré. */
+.wa-wrap {
+  white-space: normal !important;
+  text-align: center !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  font-size: 11px !important;
+  line-height: 1.25 !important;
+}
