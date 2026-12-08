@@ -222,13 +222,13 @@ Journal : `adb -s 0123456789 logcat -s WebTest`.
 ## 8. Idées d'accélération (proposées le 2026-12-07, NON mesurées ni appliquées)
 
 Diagnostic de départ : le coût est l'**exécution JavaScript sur le fil principal** (CPU 4 × 1,5 GHz, 1,9 Go de RAM, Chromium 109). Quand ce fil est bloqué, les gestionnaires de réseau
-de la page n'avancent plus, d'où des envois/réponses qui « n'arrivent jamais ». Un chargement à chaud était d'environ 6 s contre 34-42 s à froid : une grande part du gain est donc d'**éviter le démarrage à froid**.
+de la page n'avancent plus, d'où des envois/réponses qui « n'arrivent jamais ». **Correction après mesures (§9)** : un rechargement « à chaud » prend ~49 s, comme un démarrage à froid (~47 s) : le document est chargé en ~4-8 s, mais l'interface met ~45 s de plus à s'exécuter. Le cache ne sert donc à rien ; le gain vient de **ne jamais recharger la page** ou de réduire le JavaScript exécuté.
 
 | # | Idée | Gain attendu | Risque | Effort |
 |---|---|---|---|---|
 | 0 | **Mesurer d'abord** (lecture seule) : `dumpsys meminfo`, `top`, fréquence CPU réelle et gouverneur (`/sys/devices/system/cpu/cpu*/cpufreq/`), limitation thermique, mode économie d'énergie, trace CDP (`Tracing`/`Profiler`) pour classer les scripts par temps CPU | oriente tout le reste | nul | faible |
 | 1 | **Verrou Wi-Fi haute performance + écran allumé** pendant l'usage (`WifiManager.WifiLock`, `FLAG_KEEP_SCREEN_ON`) : les montres coupent agressivement Wi-Fi/CPU, ce qui peut faire tomber des requêtes | moyen, surtout sur la fiabilité | faible | faible |
-| 2 | **Garder la WebView chaude** : une seule instance conservée en mémoire (jamais détruite entre deux réveils), préchargée au démarrage ou quand la watchface s'affiche, plutôt qu'un chargement à chaque lancement | **élevé** sur l'attente perçue | faible-moyen (mémoire) | moyen |
+| 2 | **Garder la PAGE vivante** (pas seulement le moteur : un rechargement coûte ~49 s même avec le cache) : une seule WebView conservée en mémoire, jamais détruite ni rechargée entre deux réveils, chargée une fois au démarrage de la montre pendant que la watchface est affichée | **élevé** sur l'attente perçue | faible-moyen (mémoire) | moyen |
 | 3 | **Écran d'attente + garde-fous** : indicateur de chargement natif, détection d'un envoi sans réponse, rechargement automatique si la page se fige | élevé sur l'impression, et ça rattrape les « jamais arrivé » | faible | moyen |
 | 4 | **WebView plus récente** : le moteur 109 est ancien ; un Chromium récent a un V8 nettement plus rapide et supprime le besoin de la plupart des polyfills. À vérifier en lecture seule : `adb shell dumpsys webviewupdate` (fournisseurs acceptés par la ROM). Ne marche que si la ROM autorise le paquet ; en production il faudrait l'intégrer à la ROM (Joystar) ou à notre installeur | **potentiellement élevé** | moyen (compatibilité ROM, licence de redistribution) | moyen |
 | 5 | **Profiler puis neutraliser des chunks JS inutiles** (`shouldInterceptRequest` renvoie un fichier vide pour des fonctions jamais utilisées sur montre : génération d'images, projets, tâches…). Les chunks chargés à la demande échouent alors seulement quand on ouvre ces fonctions | moyen-élevé | **moyen-élevé** (le site peut planter ; à retester à chaque mise en ligne de grok.com) | élevé |
@@ -238,3 +238,58 @@ de la page n'avancent plus, d'où des envois/réponses qui « n'arrivent jamais 
 
 Ordre conseillé : 0 → 1 → 2 → 3 (peu risqué, gain fiable), puis vérifier 4 (le plus gros levier probable), puis 5 uniquement si les mesures montrent un ou deux scripts dominants.
 Dernier recours si le plancher reste trop haut après ces étapes : une interface native sur l'API xAI (idée 2, écartée « pour l'instant » par l'utilisateur) ; ne pas la proposer avant d'avoir épuisé ce qui précède.
+
+---
+
+## 9. Mesures réelles sur la Joystar (2026-12-07, batterie 11-17 % en charge USB)
+
+Méthode : lecture seule via adb (`top`, `/proc`, `dumpsys`) + DevTools (profileur, `Performance.getMetrics`, événements réseau, `Network.setBlockedURLs`). Scripts jetables, à recréer au besoin.
+
+| Mesure | Résultat |
+|---|---|
+| Temps jusqu'à la zone de saisie prête | **~47 s** (démarrage à froid), **49,5 / 48,8 s** (rechargements à chaud) : stable, donc **le cache n'aide pas** |
+| Document chargé / événement `load` | ~3,8 s / ~7,6 s : la page « arrive » vite, c'est l'exécution qui est longue |
+| Temps de tâches du moteur | ~47-55 s dont **JavaScript ≈ 37-38 s (≈ 77 %)** ; mise en page 0,6 s ; calcul des styles 2 s |
+| Réseau | 413 requêtes mais ~**251 Ko** transférés (tout vient du cache) ; 203 scripts, **1,6 Mo de JS décompressé** à analyser/compiler/exécuter à chaque chargement |
+| Répartition CPU (profil) | `(program)` 10,3 s ; un seul chunk `cdn.grok.com/_next/static/chunks/3i7r74q7aksgw.js` (269 Ko) **9,1 s** ; ramasse-miettes **4,5 s** (tas JS de 28-36 Mo seulement) ; 195e3xxpv6bot.js 4,2 s ; runtime Turbopack 4,0 s ; 0bt4-sc7u411k.js 3,7 s. Les 4 premiers scripts ≈ 40 % |
+| Scripts tiers | ~15 domaines (cookielaw/OneTrust, googletagmanager, doubleclick, stripe, linkedin, facebook, tiktok, snapchat, reddit, twitter, cloudflareinsights…). Les **bloquer ne fait gagner que ~2,5 s** (47 s au lieu de 49,5 s) : **ce n'est pas la cause** |
+| CPU | 4 cœurs, **1,5 GHz = maximum matériel**, atteint pendant le chargement (gouverneur `schedutil`, fréquences 0,41 à 1,5 GHz) ; utilisation 300-400 % par moments, partie système 30-85 % |
+| Mémoire | 1,93 Go total, **1,87 Go utilisés** ; `ro.config.low_ram=true` (mode Android Go) ; ~**1 Go écrit dans le swap compressé** depuis le démarrage (`pswpout` 259 100 pages), ~690 Mo relus (`pswpin` 176 526), 185 000 défauts de page majeurs. Renderer WebView ≈ 436 Mo |
+| Processus du fabricant | ~10 processus de 80-130 Mo chacun inutiles pour notre usage (`com.android.phone`, `smspush`, `callrecorder`, `asr.offlinelog`, `asr.ims`, `asrmicro.camera`, `android.se`, messaging…), ≈ 0,8 Go cumulés |
+| Thermique | batterie 36 °C au repos, **46 °C** pendant un chargement en charge USB : un bridage thermique est possible (non mesurable sans root) |
+| GPU | PowerVR BXE-2-32, OpenGL ES 3.2, accélération matérielle active : **le rendu n'est pas le problème** |
+| ROM | `ro.build.type=userdebug`, `ro.debuggable=1` (donc `adb root` et réglages WebView par fichier de flags possibles pour des essais) |
+| WebView | `dumpsys webviewupdate` : seul `com.android.webview` 109.0.5414.123 est valide ; `com.android.chrome` est listé mais non installé. Un moteur plus récent suppose un paquet `com.android.webview` plus récent intégré à la ROM (Joystar) ou, en essai sur cette ROM userdebug, remplacé via `adb root`/`remount` |
+
+### Conclusions
+1. La lenteur est **calculatoire** : ~1,6 Mo de JS à exécuter sur un CPU à 1,5 GHz, à chaque chargement de page. Pas le réseau, pas les trackers, pas le rendu.
+2. Optimiser les assets, le cache ou bloquer les tiers n'apporte presque rien. Les leviers réels : (a) **ne jamais recharger** la page, (b) **réduire le JS** (neutraliser des chunks, risqué), (c) **un moteur plus rapide** (WebView plus récente), (d) **libérer de la RAM** (nettoyage ROM) pour limiter swap et ramasse-miettes.
+3. Pistes d'essai peu coûteuses grâce à `userdebug` : fichier de flags WebView (`/data/local/tmp/webview-command-line`, option `--js-flags` pour agrandir le tas JS et réduire le ramasse-miettes ; tester l'effet du mode « low-end » activé par `low_ram`), à valider par mesure.
+
+---
+
+## 10. « Page vivante » : implémentée et testée (2026-12-07)
+
+**But** : ne payer qu'UNE FOIS les ~49 s de chargement de grok.com (voir §9), en gardant la page chargée tant que le processus vit.
+
+**Réalisation (projet `webview-test`)**
+- `PageHolder.kt` (singleton) : possède la WebView, créée avec un `MutableContextWrapper` dont la base est l'activité tant qu'elle est affichée, puis le contexte de l'application (évite de fuir une activité détruite). `acquire(activity)` rattache la page existante ou en crée une (`fresh`) ; `release()` la détache sans la détruire ; `discard()` la détruit si son processus de rendu est mort. Un client « détaché » traite `onRenderProcessGone` quand aucune activité n'est affichée (sinon Android arrête toute l'appli).
+- `KeepAliveService.kt` : service **au premier plan** (notification minimale, `START_STICKY`) qui empêche Android de tuer le processus quand l'activité n'est plus visible (la montre est en `low_ram`). Permission `FOREGROUND_SERVICE` ajoutée au manifeste.
+- `MainActivity.kt` : n'appelle plus `web.destroy()` ; seule la première activité charge `https://grok.com` ; les suivantes remettent seulement leurs clients (`WebViewClient`/`WebChromeClient`, liés à l'activité). `onDestroy` ne détache la page que si elle est encore dans SA vue (Android peut créer la nouvelle activité AVANT de détruire l'ancienne : bogue rencontré et corrigé, « The specified child already has a parent »). `configChanges` étendu (locale, uiMode, fontScale, layoutDirection). `setRendererPriorityPolicy(IMPORTANT, false)`.
+
+**Tests sur la Joystar** (marqueur JavaScript posé dans la page, comparé avant/après ; même numéro de processus) :
+| Épreuve | Résultat |
+|---|---|
+| Relance avec `--activity-clear-task` (ancienne activité détruite après la nouvelle) | page identique, prête, même processus |
+| Touche accueil 15 s puis retour | page identique, `oom_score_adj` 50 (protégé) |
+| Écran éteint 8 s puis rallumé | page identique |
+| Tâche retirée (`am stack remove`, comme un balayage des récents) : activité détruite, page détachée, puis relance | page identique, journal « page conservée rattachée : pas de rechargement » |
+| Plantage du processus de rendu (`Page.crash`) | l'appli ne plante pas, la page abîmée est détruite, une neuve est chargée |
+| `am kill-all` (nettoyage système des processus en cache) | processus et page survivent |
+
+**Limites / à savoir**
+- Le **premier** chargement coûte toujours ~50 s (inchangé) ; la page vivante supprime les suivants. Après un redémarrage de la montre ou une mort du processus, il faut reparcourir ce chargement.
+- Mémoire : le processus de l'appli ≈ 209 Mo RSS (PSS 113 Mo) + le renderer WebView (≈ 436 Mo mesuré) : coût réel sur 1,9 Go.
+- **Piège découvert** : une page chargée pendant que l'écran est **éteint** se bloque à moitié (DOM « Skip to main content », CPU au repos, jamais prête). Tout **préchargement au démarrage** doit donc attendre un écran allumé (ou garder l'activité visible) ; à valider avant de le coder.
+- Le cas « renderer mort pendant qu'aucune activité n'est affichée » n'a pas pu être déclenché directement (le plantage n'a été signalé qu'au rattachement) : le client « détaché » est une protection non exercée en isolation.
+- Rien de ce qui précède n'est commité (le dépôt GitHub contient la version d'avant).

@@ -65,8 +65,20 @@ class MainActivity : Activity() {
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (debuggable) WebView.setWebContentsDebuggingEnabled(true)
 
-        web = WebView(this)
-        configure(web)
+        // La WebView (et donc la page) n'appartient pas à l'activité : elle vit dans PageHolder, tant que
+        // le processus vit. Une activité neuve la RATTACHE ; seule la toute première la crée et charge grok.com.
+        val acquired = PageHolder.acquire(this)
+        web = acquired.web
+        if (acquired.fresh) {
+            configure(web)
+            web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        } else {
+            // Page déjà chargée : seuls les clients (liés à CETTE activité) sont à remettre.
+            web.webViewClient = pageClient()
+            web.webChromeClient = chromeClient()
+            Log.i(TAG, "page conservée rattachée : pas de rechargement")
+        }
+        keepProcessAlive()
 
         overlay = TextView(this).apply {
             textSize = 9f
@@ -94,7 +106,17 @@ class MainActivity : Activity() {
         val pkg = WebView.getCurrentWebViewPackage()
         log("WebView ${pkg?.packageName} ${pkg?.versionName}; debug=$debuggable", show = true)
 
-        web.loadUrl(targetUrl(intent))
+        if (acquired.fresh) web.loadUrl(targetUrl(intent))
+        else intent.getStringExtra("url")?.let { web.loadUrl(it) }
+    }
+
+    /** Service au premier plan : empêche Android de tuer le processus, donc de perdre la page conservée. */
+    private fun keepProcessAlive() {
+        try {
+            startForegroundService(Intent(this, KeepAliveService::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "service de maintien non démarré", e)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -185,15 +207,14 @@ class MainActivity : Activity() {
         "$js\n;(()=>{$cssLoader})();"
     }
 
-    /** Vrai si la WebView ne sait pas exécuter un script au démarrage du document : repli par onPageStarted. */
-    private var compatFallback = false
-
+    // Si la WebView ne sait pas exécuter un script au démarrage du document, le repli (onPageStarted)
+    // est mémorisé dans PageHolder.fallbackScript : il doit survivre à l'activité, comme la page.
     private fun installCompat(w: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(w, compatScript, COMPAT_ORIGINS)
             Log.i(TAG, "rustine : exécutée au démarrage du document")
         } else {
-            compatFallback = true
+            PageHolder.fallbackScript = compatScript
             log("rustine : repli (onPageStarted), moins fiable", show = true)
         }
     }
@@ -208,7 +229,7 @@ class MainActivity : Activity() {
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             log("début ${safe(url)}")
-            if (compatFallback) view.evaluateJavascript(compatScript, null)
+            PageHolder.fallbackScript?.let { view.evaluateJavascript(it, null) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -236,7 +257,8 @@ class MainActivity : Activity() {
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             log("processus de rendu arrêté (crash=${detail.didCrash()})", show = true)
-            runOnUiThread { recreate() }
+            // Page irrécupérable : on la détruit pour que l'activité recréée en fabrique une neuve.
+            runOnUiThread { PageHolder.discard(view); recreate() }
             return true
         }
     }
@@ -373,7 +395,11 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         popup?.destroy()
-        web.destroy()
+        // On NE détruit PAS la WebView : elle garde la page vivante pour la prochaine activité.
+        // (Si elle a déjà été détruite parce que son processus de rendu est mort, owns() est faux.)
+        // Et seulement si la page est encore dans NOTRE vue : si une activité plus récente l'a déjà
+        // rattachée à la sienne, il ne faut surtout pas la lui retirer.
+        if (PageHolder.owns(web) && web.parent === root) PageHolder.release(web)
         super.onDestroy()
     }
 

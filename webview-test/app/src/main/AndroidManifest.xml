@@ -5,6 +5,8 @@
     <!-- Micro : demandé à l'exécution, et seulement relayé au site si c'est grok.com / x.ai. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Service au premier plan qui garde le processus (donc la page grok.com chargée) en vie. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <uses-feature
         android:name="android.hardware.microphone"
@@ -21,7 +23,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|density"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|density|locale|layoutDirection|uiMode|fontScale"
             android:launchMode="singleTask"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:windowSoftInputMode="adjustResize">
@@ -30,6 +32,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Garde le processus en vie quand l'activité n'est pas affichée (voir KeepAliveService). -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false" />
     </application>
 
 </manifest>
