@@ -17,7 +17,7 @@ class WatchfaceView(
     private val stateProvider: () -> WatchfaceState,
 ) : View(context) {
 
-    private val renderer = WatchfaceRenderer()
+    private val renderer = WatchfaceRenderer(context)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (aspectW <= 0f || aspectH <= 0f) {

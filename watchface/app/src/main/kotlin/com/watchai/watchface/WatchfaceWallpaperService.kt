@@ -17,7 +17,7 @@ class WatchfaceWallpaperService : WallpaperService() {
 
     private inner class WatchfaceEngine : Engine() {
 
-        private val renderer = WatchfaceRenderer()
+        private val renderer = WatchfaceRenderer(this@WatchfaceWallpaperService)
         private var surfaceW = 0
         private var surfaceH = 0
         private val updates = FaceUpdates(this@WatchfaceWallpaperService) { drawFrame() }

@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -26,8 +27,7 @@ import java.util.Locale
  * On peut forcer un état pour tester, par exemple :
  *   adb shell am start -n com.watchai.watchface/.PreviewActivity \
  *       --es time 2026-11-15T22:29 --ei battery 70 --ez charging true --ei wifi 2
- * Autres réglages : --ei w 368 --ei h 448 (format de l'écran simulé), --es target <paquet> (app lancée
- * au déverrouillage ; par défaut Grok Bot).
+ * Le format de l'écran simulé peut être ajusté avec --ei w 368 --ei h 448.
  */
 class PreviewActivity : Activity() {
 
@@ -47,8 +47,6 @@ class PreviewActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        intent.getStringExtra("target")?.let { FaceSettings.setTarget(this, it) }
-
         face = WatchfaceView(
             this,
             aspectW = intent.getIntExtra("w", 368).toFloat(),
@@ -67,11 +65,17 @@ class PreviewActivity : Activity() {
                 addView(face, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { gravity = Gravity.CENTER_HORIZONTAL })
                 addView(toggle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(
-                    smallButton("Voir la watchface verrouillée") { WatchfaceActivity.show(this@PreviewActivity) },
+                    smallButton("Voir la watchface verrouillée") {
+                        WatchfaceActivity.show(this@PreviewActivity, requestedPhotoTime())
+                    },
                     LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
                 )
                 addView(
                     smallButton("Aperçu comme fond d'écran") { openWallpaperPreview() },
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
+                )
+                addView(
+                    smallButton("Choisir l’écran d’accueil") { openHomeSettings() },
                     LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
                 )
             }
@@ -107,22 +111,31 @@ class PreviewActivity : Activity() {
         toggle.text = if (FaceSettings.enabled(this)) "Mode watchface : ACTIVÉ (arrêter)" else "Mode watchface : arrêté (activer)"
     }
 
+    private fun requestedPhotoTime(): Long? = intent.getStringExtra("time")?.let {
+        try {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).parse(it)?.time
+        } catch (e: java.text.ParseException) {
+            null
+        }
+    }
+
     /** État réel de l'appareil, sauf pour les valeurs forcées par les paramètres de lancement. */
     private fun buildState(): WatchfaceState {
         val real = SystemState.read(this)
-        val forcedTime = intent.getStringExtra("time")?.let {
-            try {
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).parse(it)?.time
-            } catch (e: java.text.ParseException) {
-                null
-            }
-        }
         return real.copy(
-            timeMillis = forcedTime ?: real.timeMillis,
+            timeMillis = requestedPhotoTime() ?: real.timeMillis,
             batteryPercent = if (intent.hasExtra("battery")) intent.getIntExtra("battery", 100) else real.batteryPercent,
             charging = if (intent.hasExtra("charging")) intent.getBooleanExtra("charging", false) else real.charging,
             wifiLevel = if (intent.hasExtra("wifi")) intent.getIntExtra("wifi", -1) else real.wifiLevel,
         )
+    }
+
+    private fun openHomeSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Réglage de l’écran d’accueil indisponible", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Ouvre l'aperçu officiel d'Android pour ce fond d'écran. Rien n'est appliqué sans appui sur « Définir ». */
