@@ -1,28 +1,33 @@
 package com.watchai.watchface
 
+import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import java.util.Calendar
 
 /**
- * Dessine la watchface à la main, sans image ni police : chiffres à 7 segments, lettres en matrice
- * de points, icônes de batterie et de Wi-Fi.
+ * Dessine la watchface : chiffres à 7 segments, lettres en matrice de points,
+ * logo et icônes de batterie et de Wi-Fi.
  *
  * On dessine dans un repère fixe de 368 x 448 (l'écran de la montre précédente), puis on le met à
  * l'échelle de l'écran réel en gardant les proportions. Si l'écran a un autre format, des bandes
  * noires apparaissent : on ajustera quand on connaîtra la taille de la nouvelle montre.
  */
-class WatchfaceRenderer {
+class WatchfaceRenderer(context: Context) {
 
+    private val logo = requireNotNull(context.getDrawable(R.drawable.watchface_logo)).apply {
+        setBounds(280, 24, 336, 80)
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val rect = RectF()
+    private var palette = FacePalette.ORIGINAL
 
     fun draw(canvas: Canvas, width: Int, height: Int, state: WatchfaceState) {
-        canvas.drawColor(Color.BLACK)
+        palette = state.palette
+        canvas.drawColor(palette.background)
 
         val scale = minOf(width / DESIGN_W, height / DESIGN_H)
         canvas.save()
@@ -45,9 +50,9 @@ class WatchfaceRenderer {
         val monthName = MONTHS[calendar.get(Calendar.MONTH)]
         val dayOfMonth = calendar.get(Calendar.DAY_OF_MONTH)
 
-        // Ligne du haut : jour de la semaine à gauche, batterie à droite.
+        // Ligne du haut : jour de la semaine à gauche, logo à droite.
         drawDotText(canvas, dayName, x = 24f, baseline = 86f, pixel = 8.6f)
-        drawBattery(canvas, x = 272f, y = 32f, w = 72f, h = 34f, percent = state.batteryPercent, charging = state.charging)
+        logo.draw(canvas)
 
         // L'heure, en grand, avec la petite lettre A ou P (AM / PM) sur le côté de son coin haut-gauche.
         drawTime(canvas, hour12, minute, marker = if (hour24 < 12) "A" else "P", baseline = 250f)
@@ -57,9 +62,10 @@ class WatchfaceRenderer {
         canvas.drawRect(24f, 286f, 344f, 289f, paint)
         canvas.drawRect(197f, 289f, 200f, 424f, paint)
 
-        // Bas gauche : la date. Bas droite : la force du Wi-Fi en barres.
+        // Bas gauche : la date. Bas droite : la batterie au-dessus du Wi-Fi.
         drawDate(canvas, dayOfMonth, monthName, left = 24f, right = 197f, baseline = 380f)
-        drawSignalBars(canvas, centerX = 272f, bottom = 378f, level = state.wifiLevel)
+        drawBattery(canvas, x = 239f, y = 308f, w = 66f, h = 28f, percent = state.batteryPercent, charging = state.charging)
+        drawSignalBars(canvas, centerX = 272f, bottom = 402f, level = state.wifiLevel)
     }
 
     // ---------------------------------------------------------------------------------------
@@ -294,11 +300,11 @@ class WatchfaceRenderer {
             path.lineTo(cx + 0.5f, cy - 2f)
             path.close()
 
-            paint.color = Color.BLACK
+            paint.color = palette.background
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 3.5f
             canvas.drawPath(path, paint)
-            paint.color = ON
+            paint.color = palette.foreground
             paint.style = Paint.Style.FILL
             canvas.drawPath(path, paint)
         }
@@ -344,7 +350,7 @@ class WatchfaceRenderer {
     private fun resetPaint() {
         paint.style = Paint.Style.FILL
         paint.strokeWidth = 0f
-        paint.color = ON
+        paint.color = palette.foreground
     }
 
     private companion object {
@@ -359,8 +365,6 @@ class WatchfaceRenderer {
 
         /** Visibilité des segments éteints (0 = invisibles, comme sur la photo ; 0.08 = effet LCD). */
         const val GHOST_ALPHA = 0f
-
-        val ON: Int = Color.rgb(242, 242, 242)
 
         val DAYS = arrayOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
         val MONTHS = arrayOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")

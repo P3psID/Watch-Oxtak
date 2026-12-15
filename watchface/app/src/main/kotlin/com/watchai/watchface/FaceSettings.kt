@@ -6,17 +6,16 @@ import android.content.Context
 object FaceSettings {
 
     private const val PREFS = "config"
-    private const val KEY_TARGET = "target"
+    private const val KEY_PALETTE = "palette"
     private const val KEY_ENABLED = "enabled"
 
-    /** L'app que la watchface lance quand on la déverrouille. */
-    const val DEFAULT_TARGET = "ai.x.grok.bot"
+    fun palette(context: Context): FacePalette {
+        val savedName = prefs(context).getString(KEY_PALETTE, null)
+        return FacePalette.entries.firstOrNull { it.name == savedName } ?: FacePalette.ORIGINAL
+    }
 
-    fun target(context: Context): String =
-        prefs(context).getString(KEY_TARGET, null) ?: DEFAULT_TARGET
-
-    fun setTarget(context: Context, packageName: String) {
-        prefs(context).edit().putString(KEY_TARGET, packageName).apply()
+    fun setPalette(context: Context, palette: FacePalette) {
+        prefs(context).edit().putString(KEY_PALETTE, palette.name).apply()
     }
 
     /** Le mode watchface (service qui surveille l'écran) est-il activé ? Sert aussi au redémarrage. */

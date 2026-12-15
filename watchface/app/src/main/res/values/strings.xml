@@ -3,4 +3,5 @@
     <string name="app_name">WatchFace</string>
     <string name="wallpaper_label">WatchAI Watchface</string>
     <string name="wallpaper_description">Cadran à segments : heure, date, batterie et Wi-Fi.</string>
+    <string name="launcher_unavailable">Lanceur Android indisponible</string>
 </resources>

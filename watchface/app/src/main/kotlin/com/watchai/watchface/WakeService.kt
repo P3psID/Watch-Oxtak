@@ -43,11 +43,7 @@ class WakeService : Service() {
         Log.i(TAG, "service démarré")
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Permet de choisir l'app à lancer au déverrouillage depuis adb : --es target <paquet>
-        intent?.getStringExtra(EXTRA_TARGET)?.let { FaceSettings.setTarget(this, it) }
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
         unregisterReceiver(receiver)
@@ -73,7 +69,6 @@ class WakeService : Service() {
         private const val TAG = "WakeService"
         private const val CHANNEL_ID = "watchface"
         private const val NOTIFICATION_ID = 1
-        const val EXTRA_TARGET = "target"
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, WakeService::class.java))

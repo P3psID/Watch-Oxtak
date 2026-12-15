@@ -17,12 +17,14 @@
         android:name="android.software.live_wallpaper"
         android:required="false" />
 
-    <!-- Depuis Android 11, une app ne voit pas les autres apps sauf déclaration. On veut pouvoir lancer
-         Grok Bot (ou n'importe quelle app de test) : on déclare « toute app qui a une icône de lanceur ». -->
+    <!-- Rend visibles les lanceurs Android et leur tiroir d'applications. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.ALL_APPS" />
         </intent>
     </queries>
 
@@ -42,7 +44,7 @@
         </activity>
 
         <!-- La watchface « verrouillée » : plein écran, affichée PAR-DESSUS l'écran de verrouillage.
-             Un glissement vers le haut demande le déverrouillage puis lance l'app cible (Grok Bot). -->
+             Un glissement vers le haut demande le déverrouillage puis ouvre le lanceur Android. -->
         <activity
             android:name=".WatchfaceActivity"
             android:exported="false"
@@ -51,6 +53,19 @@
             android:showWhenLocked="true"
             android:taskAffinity="com.watchai.watchface.face"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
+        <activity
+            android:name=".WatchfaceHomeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.watchai.watchface.home"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <!-- Surveille l'extinction de l'écran pour remettre la watchface devant. -->
         <service

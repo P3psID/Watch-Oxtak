@@ -21,6 +21,8 @@ data class WatchfaceState(
     val charging: Boolean,
     /** -1 = pas connecté en Wi-Fi ; 1 à 4 = nombre de barres de signal allumées. */
     val wifiLevel: Int,
+
+    val palette: FacePalette = FacePalette.ORIGINAL,
 )
 
 /** Lit l'état réel de l'appareil : heure, batterie, Wi-Fi. */
@@ -42,6 +44,7 @@ object SystemState {
             batteryPercent = percent.coerceIn(0, 100),
             charging = charging,
             wifiLevel = readWifiLevel(app),
+            palette = FaceSettings.palette(app),
         )
     }
 
