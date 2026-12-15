@@ -2,6 +2,4 @@
 # relay\ (contient un .env avec des clés), tools\ (APK, binaires) et watch-app\ restent hors dépôt.
 /*
 !/.gitignore
-!/HANDOFF-watchface-webview.md
 !/watchface/
-!/webview-test/
