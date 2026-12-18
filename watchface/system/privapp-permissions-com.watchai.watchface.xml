@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Liste blanche des permissions de l'appli watchface installée dans /system/priv-app.
+     TOUTE permission privilégiée demandée par le manifeste doit figurer ici, sinon la montre peut
+     redémarrer en boucle. On liste donc toutes les permissions de l'appli : à tenir à jour avec
+     AndroidManifest.xml. -->
+<permissions>
+    <privapp-permissions package="com.watchai.watchface">
+        <permission name="android.permission.CHANGE_CONFIGURATION" />
+        <permission name="android.permission.WRITE_SETTINGS" />
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="android.permission.SET_TIME_ZONE" />
+        <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+        <permission name="android.permission.ACCESS_WIFI_STATE" />
+        <permission name="android.permission.ACCESS_NETWORK_STATE" />
+        <permission name="android.permission.FOREGROUND_SERVICE" />
+        <permission name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+        <permission name="android.permission.POST_NOTIFICATIONS" />
+        <permission name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    </privapp-permissions>
+</permissions>

@@ -1,0 +1,307 @@
+package com.watchai.watchface.onboarding
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.icu.text.TimeZoneNames
+import android.icu.util.TimeZone
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.watchai.watchface.R
+import com.watchai.watchface.WatchfaceHomeActivity
+import java.util.Locale
+
+/**
+ * Assistant du premier démarrage : langue, Wi-Fi (passable), fuseau horaire (passable).
+ *
+ * COMMENT IL PASSE AVANT LES AUTRES ÉCRANS D'ACCUEIL : dans le manifeste, il se déclare écran
+ * d'accueil avec une priorité plus haute. Android n'accepte cette priorité que d'une application
+ * système. Une fois terminé, il SE DÉSACTIVE lui-même : le launcher normal reprend sa place, et
+ * l'assistant ne revient qu'après une remise à zéro d'usine.
+ *
+ * Pour le rejouer pendant le développement (ROM userdebug : réactiver demande root) :
+ *   adb root
+ *   adb shell pm enable com.watchai.watchface/.onboarding.OnboardingActivity
+ *   adb shell am start -n com.watchai.watchface/.onboarding.OnboardingActivity --ez reset true
+ */
+class OnboardingActivity : Activity() {
+
+    /** L'ordre des étapes. */
+    private enum class Step { WELCOME, LANGUAGE, WIFI, TIMEZONE }
+
+    private val prefs by lazy { getSharedPreferences("onboarding", Context.MODE_PRIVATE) }
+    private var step = Step.WELCOME
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        resetIfRequested(intent)
+        // L'étape est mémorisée : un changement de langue recrée l'écran, et la montre peut redémarrer.
+        step = Step.entries.firstOrNull { it.name == prefs.getString(KEY_STEP, null) } ?: Step.WELCOME
+        render()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null && resetIfRequested(intent)) goTo(Step.WELCOME)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        // Au retour des réglages Wi-Fi, ou dès que le réseau change, l'écran Wi-Fi se met à jour.
+        val manager = getSystemService(ConnectivityManager::class.java)
+        networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refreshWifi()
+            override fun onLost(network: Network) = refreshWifi()
+        }.also { manager.registerDefaultNetworkCallback(it) }
+        if (step == Step.WIFI) render()
+    }
+
+    override fun onPause() {
+        networkCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        networkCallback = null
+        super.onPause()
+    }
+
+    private var shownWifiConnected = false
+
+    private fun refreshWifi() = runOnUiThread {
+        if (step == Step.WIFI && DeviceSettings.isWifiConnected(this) != shownWifiConnected) render()
+    }
+
+    /** « Retour » revient à l'étape précédente ; on ne quitte jamais l'assistant en cours de route. */
+    @Deprecated("Suffisant ici : pas de navigation prédictive sur la montre.")
+    override fun onBackPressed() {
+        if (step != Step.WELCOME) goTo(Step.entries[step.ordinal - 1])
+    }
+
+    private fun resetIfRequested(intent: Intent): Boolean {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable || !intent.getBooleanExtra("reset", false)) return false
+        prefs.edit().clear().apply()
+        return true
+    }
+
+    private fun goTo(next: Step) {
+        step = next
+        prefs.edit().putString(KEY_STEP, next.name).apply()
+        render()
+    }
+
+    private fun next() {
+        val following = Step.entries.getOrNull(step.ordinal + 1)
+        if (following == null) finishOnboarding() else goTo(following)
+    }
+
+    private fun finishOnboarding() {
+        Log.i(TAG, "assistant terminé")
+        prefs.edit().clear().apply()
+        packageManager.setComponentEnabledSetting(
+            ComponentName(this, OnboardingActivity::class.java),
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        startActivity(Intent(this, WatchfaceHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finishAndRemoveTask()
+    }
+
+    // ---------------------------------------------------------------- les écrans
+
+    private fun render() {
+        when (step) {
+            Step.WELCOME -> renderWelcome()
+            Step.LANGUAGE -> renderLanguage()
+            Step.WIFI -> renderWifi()
+            Step.TIMEZONE -> renderTimeZone()
+        }
+    }
+
+    private fun renderWelcome() {
+        val greeting = text("Hello\nBonjour\nHola\n你好", 30f).apply { setLineSpacing(0f, 1.15f) }
+        screen(title = null, content = greeting, primary = getString(R.string.onboarding_start) to { next() })
+    }
+
+    private fun renderLanguage() {
+        val current = resources.configuration.locales[0]
+        val rows = DeviceSettings.availableLanguages().map { locale ->
+            val name = if (locale.language == "zh") locale.getDisplayName(locale) else locale.getDisplayLanguage(locale)
+            val selected = locale.language == current.language &&
+                (locale.language != "zh" || locale.country == current.country)
+            row(name.replaceFirstChar { it.titlecase(locale) }, selected) { chooseLanguage(locale) }
+        }
+        screen(title = getString(R.string.onboarding_language_title), content = list(rows))
+    }
+
+    private fun chooseLanguage(locale: Locale) {
+        if (locale.toLanguageTag() == resources.configuration.locales[0].toLanguageTag()) {
+            next()
+            return
+        }
+        // On mémorise l'étape SUIVANTE avant : le changement de langue recrée cet écran.
+        prefs.edit().putString(KEY_STEP, Step.WIFI.name).apply()
+        if (!DeviceSettings.setSystemLocale(locale)) showFailure()
+        goTo(Step.WIFI)
+    }
+
+    private fun renderWifi() {
+        shownWifiConnected = DeviceSettings.isWifiConnected(this)
+        val status = text(
+            getString(if (shownWifiConnected) R.string.onboarding_wifi_connected else R.string.onboarding_wifi_disconnected),
+            18f,
+        )
+        val choose = row(getString(R.string.onboarding_wifi_choose), selected = false) {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(status, MATCH_PARENT, WRAP_CONTENT)
+            addView(choose, rowParams(top = 16))
+        }
+        screen(
+            title = getString(R.string.onboarding_wifi_title),
+            content = content,
+            primary = getString(if (shownWifiConnected) R.string.onboarding_next else R.string.onboarding_later) to { next() },
+        )
+    }
+
+    private fun renderTimeZone() {
+        val locale = resources.configuration.locales[0]
+        val names = TimeZoneNames.getInstance(locale)
+        val now = System.currentTimeMillis()
+        val current = TimeZone.getDefault().id
+        val rows = DeviceSettings.zonesFor(locale.country).map { id ->
+            val city = names.getExemplarLocationName(id) ?: id.substringAfterLast('/').replace('_', ' ')
+            val minutes = TimeZone.getTimeZone(id).getOffset(now) / 60_000
+            val offset = "GMT%+d".format(minutes / 60) +
+                if (minutes % 60 != 0) ":%02d".format(Math.abs(minutes % 60)) else ""
+            row("$city  ·  $offset", selected = id == current) {
+                if (!DeviceSettings.setTimeZone(this, id)) showFailure()
+                next()
+            }
+        }
+        screen(
+            title = getString(R.string.onboarding_timezone_title),
+            content = list(rows),
+            primary = getString(R.string.onboarding_later) to { next() },
+        )
+    }
+
+    private fun showFailure() =
+        Toast.makeText(this, R.string.onboarding_failed, Toast.LENGTH_LONG).show()
+
+    // ---------------------------------------------------------------- briques d'affichage
+
+    /** Mise en page commune : titre en haut, contenu défilant au milieu, bouton principal en bas. */
+    private fun screen(title: String?, content: View, primary: Pair<String, () -> Unit>? = null) {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        if (title != null) {
+            root.addView(
+                text(title, 19f).apply { typeface = Typeface.DEFAULT_BOLD },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) },
+            )
+        }
+        val scroller = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(content, MATCH_PARENT, WRAP_CONTENT)
+                },
+            )
+        }
+        root.addView(scroller, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        if (primary != null) {
+            val button = text(primary.first, 17f).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.BLACK)
+                background = rounded(Color.WHITE)
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener { primary.second() }
+            }
+            root.addView(button, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
+        }
+        setContentView(root)
+        hideSystemBars()
+    }
+
+    private fun list(rows: List<View>) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        rows.forEach { addView(it, rowParams(top = 0, bottom = 8)) }
+    }
+
+    private fun rowParams(top: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(top)
+            bottomMargin = dp(bottom)
+        }
+
+    private fun row(label: String, selected: Boolean, onClick: () -> Unit) = text(label, 17f).apply {
+        minHeight = dp(48)
+        gravity = Gravity.CENTER
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = rounded(if (selected) Color.rgb(21, 96, 189) else Color.rgb(34, 34, 34))
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun text(value: String, size: Float) = TextView(this).apply {
+        text = value
+        textSize = size
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(24).toFloat()
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        }
+    }
+
+    private companion object {
+        const val TAG = "Onboarding"
+        const val KEY_STEP = "step"
+    }
+}

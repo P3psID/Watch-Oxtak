@@ -18,8 +18,11 @@ object FaceSettings {
         prefs(context).edit().putString(KEY_PALETTE, palette.name).apply()
     }
 
-    /** Le mode watchface (service qui surveille l'écran) est-il activé ? Sert aussi au redémarrage. */
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+    /**
+     * Le mode watchface (service qui surveille l'écran) est-il activé ? Sert aussi au redémarrage.
+     * ACTIVÉ PAR DÉFAUT : après un effacement des données, l'utilisateur ne doit rien avoir à faire.
+     */
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, true)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()

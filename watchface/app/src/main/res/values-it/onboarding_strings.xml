@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_start">Inizia</string>
+    <string name="onboarding_language_title">Lingua</string>
+    <string name="onboarding_wifi_title">Wi-Fi</string>
+    <string name="onboarding_wifi_connected">Connesso</string>
+    <string name="onboarding_wifi_disconnected">Non connesso</string>
+    <string name="onboarding_wifi_choose">Scegli una rete</string>
+    <string name="onboarding_next">Avanti</string>
+    <string name="onboarding_later">Più tardi</string>
+    <string name="onboarding_timezone_title">Fuso orario</string>
+    <string name="onboarding_failed">Impossibile modificare l\'impostazione</string>
+</resources>

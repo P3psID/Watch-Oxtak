@@ -5,7 +5,6 @@ import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -33,7 +32,7 @@ import android.widget.TextView
  *   c'est ce qu'utilisent les réveils et les écrans d'appel.
  * - Un glissement vers le haut demande au système de déverrouiller : sans code,
  *   c'est immédiat ; avec un code ou la biométrie, Android affiche son propre écran de saisie.
- * - Une fois déverrouillé, on ouvre le lanceur Android et son tiroir d'applications si disponible.
+ * - Une fois déverrouillé, on ouvre directement Grok Bot.
  *
  * C'est [WakeService] qui remet cette activité devant à chaque extinction de l'écran.
  */
@@ -299,13 +298,13 @@ open class WatchfaceActivity : Activity() {
         if (hasFocus) hideSystemBars()
     }
 
-    /** Demande au système de déverrouiller, puis ouvre le lanceur Android. */
+    /** Demande au système de déverrouiller, puis ouvre Grok Bot. */
     private fun unlock() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard != null && keyguard.isKeyguardLocked) {
             keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
                 override fun onDismissSucceeded() {
-                    openAndroidLauncher()
+                    openGrokBot()
                 }
 
                 override fun onDismissCancelled() {
@@ -317,44 +316,31 @@ open class WatchfaceActivity : Activity() {
                 }
             })
         } else {
-            openAndroidLauncher()
+            openGrokBot()
         }
     }
 
-    private fun openAndroidLauncher() {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val launcher = packageManager.queryIntentActivities(home, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported && it.activityInfo.packageName != packageName }
-            ?.activityInfo
-        if (launcher == null) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val allApps = Intent(ACTION_ALL_APPS).setPackage(launcher.packageName)
-        // Le lanceur de la Joystar traite cette action dans son activité HOME.
-        val drawer = packageManager.queryIntentActivities(allApps, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported }
-            ?.activityInfo
-            ?: launcher
-        val openedDrawer = startLauncherActivity(allApps.setClassName(drawer.packageName, drawer.name))
-        if (!openedDrawer && !startLauncherActivity(home.setClassName(launcher.packageName, launcher.name))) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
+    /** Le glissement vers le haut mène directement à Grok Bot : c'est la seule sortie de la watchface. */
+    private fun openGrokBot() {
+        // Nécessite la déclaration <package android:name="ai.x.grok.bot" /> dans le manifeste (Android 11+).
+        val launch = packageManager.getLaunchIntentForPackage(GROK_BOT_PACKAGE)
+        if (launch == null || !startOtherApp(launch)) {
+            Toast.makeText(this, R.string.grok_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
 
         if (!isHomeScreen) finishAndRemoveTask()
     }
 
-    private fun startLauncherActivity(intent: Intent): Boolean {
+    private fun startOtherApp(intent: Intent): Boolean {
         return try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "Activité du lanceur introuvable", e)
+            Log.w(TAG, "Activité introuvable", e)
             false
         } catch (e: SecurityException) {
-            Log.w(TAG, "Activité du lanceur inaccessible", e)
+            Log.w(TAG, "Activité inaccessible", e)
             false
         }
     }
@@ -379,7 +365,7 @@ open class WatchfaceActivity : Activity() {
 
     companion object {
         private const val TAG = "WatchfaceActivity"
-        private const val ACTION_ALL_APPS = "android.intent.action.ALL_APPS"
+        private const val GROK_BOT_PACKAGE = "ai.x.grok.bot"
         private const val EXTRA_PHOTO_TIME = "photo_time"
 
         /**

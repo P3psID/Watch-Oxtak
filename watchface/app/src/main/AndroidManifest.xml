@@ -12,6 +12,15 @@
     <!-- Le relancer après un redémarrage de la montre. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Assistant du premier démarrage (langue, fuseau). Ces droits ne sont accordés QUE si l'appli est
+         installée en application système avec sa liste blanche : voir le dossier watchface/system/. -->
+    <uses-permission android:name="android.permission.CHANGE_CONFIGURATION" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.SET_TIME_ZONE" />
+    <!-- Mode « une seule watchface » : désactive l'écran des applis récentes du launcher d'origine. -->
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+
     <!-- required="false" : si la montre ne déclare pas cette fonction, l'installation ne doit pas être refusée. -->
     <uses-feature
         android:name="android.software.live_wallpaper"
@@ -26,25 +35,27 @@
         <intent>
             <action android:name="android.intent.action.ALL_APPS" />
         </intent>
+        <!-- Android 11+ : sans cette ligne, la watchface ne « voit » pas Grok Bot et ne peut pas l'ouvrir. -->
+        <package android:name="ai.x.grok.bot" />
+        <!-- Pour que Kiosk.kt « voie » le launcher d'origine (Android 11+). -->
+        <package android:name="com.android.launcher3" />
     </queries>
 
     <application
         android:allowBackup="false"
         android:label="@string/app_name">
 
-        <!-- Écran de réglage et d'aperçu : montre la watchface dans une fenêtre et active le mode watchface. -->
+        <!-- Écran de réglage et d'aperçu, RÉSERVÉ AU DÉVELOPPEMENT : sans icône ni filtre, donc l'utilisateur
+             ne peut pas tomber dessus. Pour l'ouvrir :
+             adb shell am start -n com.watchai.watchface/.PreviewActivity -->
         <activity
             android:name=".PreviewActivity"
             android:exported="true"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
 
         <!-- La watchface « verrouillée » : plein écran, affichée PAR-DESSUS l'écran de verrouillage.
-             Un glissement vers le haut demande le déverrouillage puis ouvre le lanceur Android. -->
+             Un glissement vers le haut demande le déverrouillage puis ouvre Grok Bot. -->
         <activity
             android:name=".WatchfaceActivity"
             android:exported="false"
@@ -54,16 +65,41 @@
             android:taskAffinity="com.watchai.watchface.face"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
 
+        <!-- Assistant du premier démarrage. La PRIORITÉ le fait passer devant tous les écrans d'accueil
+             (Android ne l'accepte que d'une appli système). Il se désactive lui-même une fois terminé. -->
         <activity
-            android:name=".WatchfaceHomeActivity"
+            android:name=".onboarding.OnboardingActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
             android:launchMode="singleTask"
-            android:taskAffinity="com.watchai.watchface.home"
+            android:taskAffinity="com.watchai.watchface.onboarding"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
-            <intent-filter>
+            <intent-filter android:priority="5">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- L'écran d'accueil de la montre. La PRIORITÉ (4, juste sous l'assistant) en fait TOUJOURS l'écran
+             d'accueil choisi, sans que l'utilisateur ait à en désigner un : elle passe devant le launcher
+             d'origine (priorité 0). Android ne l'accepte que d'une application système.
+             Le 2e filtre fait que toucher l'icône de l'appli ouvre directement la watchface. -->
+        <activity
+            android:name=".WatchfaceHomeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.watchai.watchface.home"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+            <intent-filter android:priority="4">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 

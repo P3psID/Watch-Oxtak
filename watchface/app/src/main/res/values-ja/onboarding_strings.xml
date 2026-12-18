@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_start">はじめる</string>
+    <string name="onboarding_language_title">言語</string>
+    <string name="onboarding_wifi_title">Wi-Fi</string>
+    <string name="onboarding_wifi_connected">接続しました</string>
+    <string name="onboarding_wifi_disconnected">未接続</string>
+    <string name="onboarding_wifi_choose">ネットワークを選択</string>
+    <string name="onboarding_next">次へ</string>
+    <string name="onboarding_later">後で</string>
+    <string name="onboarding_timezone_title">タイムゾーン</string>
+    <string name="onboarding_failed">この設定は変更できませんでした</string>
+</resources>
