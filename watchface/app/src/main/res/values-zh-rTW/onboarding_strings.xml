@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_start">開始</string>
+    <string name="onboarding_language_title">語言</string>
+    <string name="onboarding_wifi_title">Wi-Fi</string>
+    <string name="onboarding_wifi_connected">已連線</string>
+    <string name="onboarding_wifi_disconnected">未連線</string>
+    <string name="onboarding_wifi_choose">選擇網路</string>
+    <string name="onboarding_next">下一步</string>
+    <string name="onboarding_later">稍後</string>
+    <string name="onboarding_timezone_title">時區</string>
+    <string name="onboarding_failed">無法變更此設定</string>
+</resources>

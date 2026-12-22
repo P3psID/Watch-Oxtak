@@ -45,6 +45,8 @@ class WakeService : Service() {
                 addAction(Intent.ACTION_SCREEN_ON)
             },
         )
+        // Le service redémarre aussi seul après un arrêt du processus : on reverrouille à ce moment-là.
+        Kiosk.lockDown(this)
         Log.i(TAG, "service démarré")
     }
 

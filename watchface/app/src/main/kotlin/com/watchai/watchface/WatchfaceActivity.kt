@@ -1,6 +1,7 @@
 package com.watchai.watchface
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
@@ -30,6 +31,7 @@ import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.watchai.watchface.onboarding.OnboardingActivity
 import java.io.ByteArrayOutputStream
 
 /**
@@ -37,9 +39,11 @@ import java.io.ByteArrayOutputStream
  *
  * - Elle se déclare « à montrer même quand l'appareil est verrouillé » (manifeste + [setShowWhenLocked]) :
  *   c'est ce qu'utilisent les réveils et les écrans d'appel.
- * - Un glissement vers le haut demande au système de déverrouiller : sans code,
- *   c'est immédiat ; avec un code ou la biométrie, Android affiche son propre écran de saisie.
- * - Une fois déverrouillé, on ouvre le lanceur Android et son tiroir d'applications si disponible.
+ * - Glissement vers la gauche : Oxtak. Vers la droite : proposer de relancer l'onboarding.
+ *   Vers le haut : rien, volontairement (le bureau Android ne doit plus être accessible).
+ * - Avant d'ouvrir quoi que ce soit, on demande au système de déverrouiller : sans code, c'est
+ *   immédiat ; avec un code ou la biométrie, Android affiche son propre écran de saisie.
+ * - Appui long : carrousel des palettes de couleurs.
  *
  * C'est [WakeService] qui remet cette activité devant à chaque extinction de l'écran.
  */
@@ -94,22 +98,9 @@ open class WatchfaceActivity : Activity() {
         updates = FaceUpdates(this) { redrawCards() }
 
         val density = resources.displayMetrics.density
-        val minDistance = 60 * density   // il faut glisser d'au moins 60 dp vers le haut
-        val minVelocity = 150 * density  // et pas trop lentement
+        val minDistance = 60 * density   // il faut glisser d'au moins 60 dp vers la gauche ou la droite
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
-
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (previewPalette != null || animating) return false
-                if (e1 == null) return false
-                val up = e1.y - e2.y
-                val mostlyVertical = abs(up) > abs(e1.x - e2.x)
-                if (up > minDistance && -velocityY > minVelocity && mostlyVertical) {
-                    unlock()
-                    return true
-                }
-                return false
-            }
 
             override fun onLongPress(e: MotionEvent) {
                 if (previewPalette != null || animating) return
@@ -188,12 +179,15 @@ open class WatchfaceActivity : Activity() {
                 MotionEvent.ACTION_UP -> {
                     val dx = event.x - startX
                     val dy = event.y - startY
-                    if (previewPalette == null && !animating && dx < -minDistance && -dx > abs(dy) * 1.15f) {
+                    val horizontal = previewPalette == null && !animating &&
+                        abs(dx) > minDistance && abs(dx) > abs(dy) * 1.15f
+                    if (horizontal) {
                         val cancel = MotionEvent.obtain(event)
                         cancel.action = MotionEvent.ACTION_CANCEL
                         gestures.onTouchEvent(cancel)
                         cancel.recycle()
-                        unlock(::openOxtak)
+                        // Vers la gauche : Oxtak. Vers la droite : relancer l'onboarding (avec confirmation).
+                        unlock(if (dx < 0f) ::openOxtak else ::askOnboardingReset)
                         return@setOnTouchListener true
                     }
                     if (previewPalette != null && !animating &&
@@ -378,7 +372,7 @@ open class WatchfaceActivity : Activity() {
     }
 
     /** Demande au système de déverrouiller, puis ouvre la destination du geste. */
-    private fun unlock(destination: () -> Unit = ::openAndroidLauncher) {
+    private fun unlock(destination: () -> Unit) {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard != null && keyguard.isKeyguardLocked) {
             keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
@@ -421,47 +415,33 @@ open class WatchfaceActivity : Activity() {
         val launch = packageManager.getLaunchIntentForPackage(OXTAK)
             ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             ?.putExtra("com.oxtak.grokaudit.extra.OPEN_FROM_WATCHFACE", true)
-        if (launch == null || !startLauncherActivity(launch)) {
+        if (launch == null || !startOtherApp(launch)) {
             Toast.makeText(this, R.string.oxtak_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
         if (!isHomeScreen) finishAndRemoveTask()
     }
 
-    private fun openAndroidLauncher() {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val launcher = packageManager.queryIntentActivities(home, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported && it.activityInfo.packageName != packageName }
-            ?.activityInfo
-        if (launcher == null) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val allApps = Intent(ACTION_ALL_APPS).setPackage(launcher.packageName)
-        // Le lanceur de la Joystar traite cette action dans son activité HOME.
-        val drawer = packageManager.queryIntentActivities(allApps, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported }
-            ?.activityInfo
-            ?: launcher
-        val openedDrawer = startLauncherActivity(allApps.setClassName(drawer.packageName, drawer.name))
-        if (!openedDrawer && !startLauncherActivity(home.setClassName(launcher.packageName, launcher.name))) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        if (!isHomeScreen) finishAndRemoveTask()
+    /** Glissement vers la droite : confirmation d'abord, pour qu'un geste accidentel ne relance rien. */
+    private fun askOnboardingReset() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.reset_onboarding_title)
+            .setMessage(R.string.reset_onboarding_message)
+            .setPositiveButton(R.string.reset_onboarding_confirm) { _, _ -> OnboardingActivity.restart(this) }
+            .setNegativeButton(R.string.reset_onboarding_cancel, null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
     }
 
-    private fun startLauncherActivity(intent: Intent): Boolean {
+    private fun startOtherApp(intent: Intent): Boolean {
         return try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "Activité du lanceur introuvable", e)
+            Log.w(TAG, "Activité introuvable", e)
             false
         } catch (e: SecurityException) {
-            Log.w(TAG, "Activité du lanceur inaccessible", e)
+            Log.w(TAG, "Activité inaccessible", e)
             false
         }
     }
@@ -490,7 +470,6 @@ open class WatchfaceActivity : Activity() {
         private const val GROK_WARMUP = "com.oxtak.grokaudit.action.WARM_GROK"
         private const val OPEN_OXTAK = "com.oxtak.grokaudit.action.OPEN_OXTAK"
         private var warmupPending = false
-        private const val ACTION_ALL_APPS = "android.intent.action.ALL_APPS"
         private const val EXTRA_PHOTO_TIME = "photo_time"
 
         /**

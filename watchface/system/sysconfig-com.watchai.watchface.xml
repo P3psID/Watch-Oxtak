@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Autorise l'appli à appeler l'API interne des Réglages qui change la langue du système
+     (com.android.internal.app.LocalePicker) : aucune API publique n'existe pour ça. -->
+<config>
+    <hidden-api-whitelisted-app package="com.watchai.watchface" />
+</config>

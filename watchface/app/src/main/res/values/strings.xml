@@ -3,6 +3,11 @@
     <string name="app_name">WatchFace</string>
     <string name="wallpaper_label">WatchAI Watchface</string>
     <string name="wallpaper_description">Cadran à segments : heure, date, batterie et Wi-Fi.</string>
-    <string name="launcher_unavailable">Lanceur Android indisponible</string>
-    <string name="oxtak_unavailable">Oxtak indisponible</string>
+    <string name="oxtak_unavailable">Oxtak unavailable</string>
+
+    <!-- Glissement vers la droite sur la watchface. Volontairement en anglais pour toutes les langues. -->
+    <string name="reset_onboarding_title">Reset the onboarding?</string>
+    <string name="reset_onboarding_message">The setup will start again: language, Wi-Fi and time zone.</string>
+    <string name="reset_onboarding_confirm">Reset</string>
+    <string name="reset_onboarding_cancel">Cancel</string>
 </resources>

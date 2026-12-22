@@ -2,23 +2,34 @@
 
 Le projet Android `watchface` dessine le cadran de la Joystar AI S11 (Android 13, API 33). Le paquet est `com.watchai.watchface`. Le rendu Canvas utilise un repère de 368 × 448 et affiche l’heure sur 12 h, le jour, la date, la batterie et le Wi-Fi.
 
+L’appli est le seul écran d’accueil de la montre : l’utilisateur ne voit que le cadran et Oxtak.
+
 ## Utilisation
 
-- Dans l’aperçu WatchFace, touche **Choisir l’écran d’accueil** et sélectionne WatchFace pour en faire le lanceur Android.
-- Un glissement vers le haut ouvre le tiroir d’applications Android. Depuis le cadran verrouillé, Android demande le déverrouillage si nécessaire.
-- Un appui long ouvre le carrousel de palettes. Glisse horizontalement pour les parcourir, puis touche le cadran pour mémoriser ton choix.
-- Le bouton **Mode watchface** active le service qui réaffiche le cadran après extinction et se relance au démarrage. Le choix du lanceur Android se règle séparément.
-- Le bouton **Aperçu comme fond d’écran** ouvre l’aperçu Android du fond animé.
+- **Premier démarrage** : un onboarding demande la langue (change la langue de toute la montre), le Wi-Fi puis le fuseau horaire (tous deux passables). Il se désactive ensuite tout seul.
+- **Glissement vers la gauche** : ouvre Oxtak (`com.oxtak.grokaudit`).
+- **Glissement vers la droite** : propose « Reset the onboarding? ». Sert aussi à changer de Wi-Fi sans PC.
+- **Glissement vers le haut** : rien, volontairement.
+- **Appui long** : carrousel de palettes. Glisse horizontalement pour les parcourir, puis touche le cadran pour mémoriser ton choix.
+- Depuis le cadran verrouillé, Android demande le déverrouillage si nécessaire avant d’ouvrir quoi que ce soit.
+
+**Verrouillage** (`Kiosk.kt`), appliqué par l’appli à chaque démarrage, sans PC : écran des applis récentes désactivé, panneau du haut bloqué, aucun geste ne mène au bureau Android d’origine.
+
+## Clé de signature
+
+La watchface et Oxtak doivent être signées avec la **même clé** : Oxtak réserve la permission `WARM_GROK` aux applis de la même clé. La clé d’équipe se range dans `WatchAI\cles\debug.keystore`, **jamais dans git** (le `.gitignore` l’exclut). `app/build.gradle.kts` l’utilise si elle est présente, sinon la clé de test habituelle du PC.
 
 ## Compilation et installation
 
-Depuis la racine du dépôt, utilise le JDK configuré dans Android Studio et le SDK Android installé.
+L’onboarding et le verrouillage ont besoin de droits réservés aux applications système : la watchface s’installe dans `/system/priv-app` (ROM userdebug requise), pas avec `adb install`.
 
 ```powershell
 .\watchface\gradlew.bat -p watchface assembleDebug
+powershell -ExecutionPolicy Bypass -File .\watchface\system\installer.ps1
 $watchAdb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-& $watchAdb -s 0123456789 install -r .\watchface\app\build\outputs\apk\debug\app-debug.apk
 ```
+
+`installer.ps1` retire une éventuelle copie ordinaire de l’appli, copie l’APK et ses deux fichiers de droits (`watchface/system/`), redémarre la montre, puis fait de la watchface l’« appli d’accueil par défaut » d’Android (rôle HOME). Sans ce dernier réglage, le glissement rapide depuis le bas mène au bureau Android d’origine. Si la montre ne répond plus après le redémarrage (câble USB), la rebrancher et relancer le script. Toute permission privilégiée ajoutée au manifeste doit aussi être ajoutée à `privapp-permissions-com.watchai.watchface.xml`, sinon la montre peut ne plus démarrer.
 
 La Joystar cible a exactement le numéro de série `0123456789`. La montre `0123456789ABCDEF` appartient à un autre projet.
 
@@ -32,9 +43,12 @@ Pour ouvrir un aperçu avec une heure et une batterie simulées, lance la comman
 
 | Fichier | Rôle |
 | --- | --- |
-| `WatchfaceActivity.kt`, `WatchfaceHomeActivity.kt` | Cadran, geste de retour au lanceur Android et carrousel |
+| `WatchfaceActivity.kt`, `WatchfaceHomeActivity.kt` | Cadran, gestes (Oxtak, onboarding) et carrousel |
+| `onboarding/OnboardingActivity.kt`, `onboarding/DeviceSettings.kt` | Onboarding et réglages système (langue, fuseau) |
+| `Kiosk.kt` | Verrouillage de la montre |
 | `FaceSettings.kt`, `FacePalette.kt` | Palette et réglages persistants |
 | `WatchfaceRenderer.kt`, `WatchfaceState.kt` | Rendu et données du cadran |
-| `PreviewActivity.kt` | Aperçu et réglages |
+| `PreviewActivity.kt` | Aperçu et réglages (développement, ouvert par adb) |
 | `WakeService.kt`, `BootReceiver.kt` | Réaffichage du cadran et relance après un redémarrage |
 | `WatchfaceWallpaperService.kt` | Fond animé Android |
+| `system/` | Installation en appli système et liste blanche des permissions |
