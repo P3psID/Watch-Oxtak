@@ -25,8 +25,13 @@ class WakeService : Service() {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            val isHome = FaceSettings.isDefaultHome(context)
+            if (!isHome && !FaceSettings.enabled(context)) {
+                stopSelf()
+                return
+            }
             Log.i(TAG, "${intent.action} -> watchface")
-            WatchfaceActivity.show(context)
+            WatchfaceActivity.show(context, asHome = isHome)
         }
     }
 

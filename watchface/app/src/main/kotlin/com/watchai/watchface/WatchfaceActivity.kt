@@ -3,13 +3,18 @@ package com.watchai.watchface
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -25,6 +30,7 @@ import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.io.ByteArrayOutputStream
 
 /**
  * L'état 2 de la montre : la watchface, affichée PAR-DESSUS l'écran de verrouillage.
@@ -52,6 +58,14 @@ open class WatchfaceActivity : Activity() {
     private lateinit var selectionHint: TextView
 
     private var animating = false
+    private var openingOxtak = false
+    private var warmupAttempts = 0
+    private val warmup = Runnable { warmGrokAfterBoot() }
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            scheduleWarmup()
+        }
+    }
 
     private val cardScale = 0.72f
     private val transitionDuration = 220L
@@ -174,6 +188,14 @@ open class WatchfaceActivity : Activity() {
                 MotionEvent.ACTION_UP -> {
                     val dx = event.x - startX
                     val dy = event.y - startY
+                    if (previewPalette == null && !animating && dx < -minDistance && -dx > abs(dy) * 1.15f) {
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        gestures.onTouchEvent(cancel)
+                        cancel.recycle()
+                        unlock(::openOxtak)
+                        return@setOnTouchListener true
+                    }
                     if (previewPalette != null && !animating &&
                         (dragging || (abs(dx) > 40 * density && abs(dx) > abs(dy)))
                     ) {
@@ -282,9 +304,20 @@ open class WatchfaceActivity : Activity() {
         face.invalidate() // l'heure a pu changer pendant que l'écran était éteint
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT))
+    }
+
     override fun onPause() {
+        face.removeCallbacks(warmup)
         updates.stop()
         super.onPause()
+    }
+
+    override fun onStop() {
+        unregisterReceiver(unlocked)
+        super.onStop()
     }
 
     // L'activité singleTask peut recevoir un lancement de l'aperçu ou du service de réveil.
@@ -296,16 +329,61 @@ open class WatchfaceActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            scheduleWarmup()
+        }
     }
 
-    /** Demande au système de déverrouiller, puis ouvre le lanceur Android. */
-    private fun unlock() {
+    private fun scheduleWarmup() {
+        if (warmupAttempts >= 12 || warmupPending) return
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        if (!isHomeScreen &&
+            packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName != packageName
+        ) return
+        face.removeCallbacks(warmup)
+        face.postDelayed(warmup, if (warmupAttempts == 0) 650 else 1400)
+    }
+
+    private fun warmGrokAfterBoot() {
+        if (warmupPending || !hasWindowFocus() || isFinishing || face.width == 0 || face.height == 0 ||
+            previewPalette != null || animating) return
+        if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return
+        val boot = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val prefs = getSharedPreferences("grok_startup", MODE_PRIVATE)
+        if (boot < 0 || prefs.getInt("warmed_boot", -1) == boot) return
+        if (packageManager.getLaunchIntentForPackage(OXTAK) == null) return
+
+        val snapshot = Bitmap.createBitmap(face.width, face.height, Bitmap.Config.ARGB_8888)
+        val bytes = try {
+            face.draw(Canvas(snapshot))
+            ByteArrayOutputStream().use {
+                snapshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+        } finally {
+            snapshot.recycle()
+        }
+        warmupAttempts++
+        warmupPending = true
+        val request = Intent(GROK_WARMUP).setClassName(OXTAK, "$OXTAK.GrokWarmupReceiver")
+            .putExtra("watchface_snapshot", bytes)
+        sendOrderedBroadcast(request, null, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                warmupPending = false
+                if (resultCode == RESULT_OK) prefs.edit().putInt("warmed_boot", boot).apply()
+                else if (hasWindowFocus()) scheduleWarmup()
+            }
+        }, null, RESULT_CANCELED, null, null)
+    }
+
+    /** Demande au système de déverrouiller, puis ouvre la destination du geste. */
+    private fun unlock(destination: () -> Unit = ::openAndroidLauncher) {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard != null && keyguard.isKeyguardLocked) {
             keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
                 override fun onDismissSucceeded() {
-                    openAndroidLauncher()
+                    destination()
                 }
 
                 override fun onDismissCancelled() {
@@ -317,8 +395,37 @@ open class WatchfaceActivity : Activity() {
                 }
             })
         } else {
-            openAndroidLauncher()
+            destination()
         }
+    }
+
+    private fun openOxtak() {
+        if (openingOxtak) return
+        openingOxtak = true
+        val request = Intent(OPEN_OXTAK).setClassName(OXTAK, "$OXTAK.GrokWarmupReceiver")
+            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        sendOrderedBroadcast(request, null, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                openingOxtak = false
+                if (isFinishing || isDestroyed) return
+                if (resultCode == RESULT_OK) {
+                    if (!isHomeScreen) finishAndRemoveTask()
+                } else if (hasWindowFocus()) {
+                    openOxtakActivity()
+                }
+            }
+        }, null, RESULT_CANCELED, null, null)
+    }
+
+    private fun openOxtakActivity() {
+        val launch = packageManager.getLaunchIntentForPackage(OXTAK)
+            ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            ?.putExtra("com.oxtak.grokaudit.extra.OPEN_FROM_WATCHFACE", true)
+        if (launch == null || !startLauncherActivity(launch)) {
+            Toast.makeText(this, R.string.oxtak_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!isHomeScreen) finishAndRemoveTask()
     }
 
     private fun openAndroidLauncher() {
@@ -379,6 +486,10 @@ open class WatchfaceActivity : Activity() {
 
     companion object {
         private const val TAG = "WatchfaceActivity"
+        private const val OXTAK = "com.oxtak.grokaudit"
+        private const val GROK_WARMUP = "com.oxtak.grokaudit.action.WARM_GROK"
+        private const val OPEN_OXTAK = "com.oxtak.grokaudit.action.OPEN_OXTAK"
+        private var warmupPending = false
         private const val ACTION_ALL_APPS = "android.intent.action.ALL_APPS"
         private const val EXTRA_PHOTO_TIME = "photo_time"
 
@@ -387,10 +498,15 @@ open class WatchfaceActivity : Activity() {
          * uniquement par ici : c'est le seul endroit à changer si Android 10+ le bloque (permission
          * d'affichage par-dessus les autres apps, mode kiosque...).
          */
-        fun show(context: Context, photoTime: Long? = null) {
+        fun show(context: Context, photoTime: Long? = null, asHome: Boolean = false) {
             try {
-                val launch = Intent(context, WatchfaceActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launch = if (asHome) {
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                        .setClass(context, WatchfaceHomeActivity::class.java)
+                } else {
+                    Intent(context, WatchfaceActivity::class.java)
+                }
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 photoTime?.let { launch.putExtra(EXTRA_PHOTO_TIME, it) }
                 context.startActivity(launch)
             } catch (e: Exception) {

@@ -17,8 +17,11 @@
         android:name="android.software.live_wallpaper"
         android:required="false" />
 
-    <!-- Rend visibles les lanceurs Android et leur tiroir d'applications. -->
+    <uses-permission android:name="com.oxtak.grokaudit.permission.WARM_GROK" />
+
+    <!-- Rend visibles Oxtak et le tiroir Android. -->
     <queries>
+        <package android:name="com.oxtak.grokaudit" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
@@ -58,6 +61,7 @@
             android:name=".WatchfaceHomeActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:showWhenLocked="true"
             android:taskAffinity="com.watchai.watchface.home"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
             <intent-filter>

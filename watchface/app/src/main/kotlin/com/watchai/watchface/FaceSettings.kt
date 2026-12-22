@@ -1,6 +1,8 @@
 package com.watchai.watchface
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 
 /** Réglages mémorisés sur la montre. */
 object FaceSettings {
@@ -20,6 +22,14 @@ object FaceSettings {
 
     /** Le mode watchface (service qui surveille l'écran) est-il activé ? Sert aussi au redémarrage. */
     fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+
+    fun isDefaultHome(context: Context): Boolean {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName == context.packageName
+    }
+
+    fun shouldReturnOnWake(context: Context): Boolean = enabled(context) || isDefaultHome(context)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()

@@ -108,7 +108,13 @@ class PreviewActivity : Activity() {
     }
 
     private fun refreshToggle() {
-        toggle.text = if (FaceSettings.enabled(this)) "Mode watchface : ACTIVÉ (arrêter)" else "Mode watchface : arrêté (activer)"
+        val isHome = FaceSettings.isDefaultHome(this)
+        toggle.isEnabled = !isHome
+        toggle.text = when {
+            isHome -> "Retour au cadran au réveil : actif"
+            FaceSettings.enabled(this) -> "Mode watchface : ACTIVÉ (arrêter)"
+            else -> "Mode watchface : arrêté (activer)"
+        }
     }
 
     private fun requestedPhotoTime(): Long? = intent.getStringExtra("time")?.let {

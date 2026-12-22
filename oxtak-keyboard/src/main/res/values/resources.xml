@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ime_name">Oxtak Keyboard</string>
+    <string name="keyboard_qr">Pairing QR code</string>
+    <string name="keyboard_address">%1$s\nPairing code %2$s</string>
+    <string name="keyboard_starting">Starting local session…</string>
+    <string name="keyboard_no_wifi">Connect the watch to Wi-Fi.</string>
+    <string name="keyboard_expired">Session ended. Refresh for a new code.</string>
+    <string name="keyboard_failed">Couldn’t start the local session.</string>
+    <string name="ime_insert">Insert text</string>
+    <string name="ime_switch">Switch keyboard</string>
+    <string name="ime_waiting">Scan on the same Wi-Fi to type on your phone.</string>
+    <string name="ime_ready">Text received. Tap Insert text to confirm.</string>
+    <string name="ime_inactive">Start a session to connect.</string>
+    <string name="ime_restart">Refresh QR</string>
+    <string name="ime_use_oxtak">Use Oxtak Keyboard</string>
+    <string name="ime_type_watch">Type on Watch</string>
+    <string name="ime_input_options">Input options</string>
+    <string name="ime_manual_only">Use the watch keyboard for this field.</string>
+    <string name="ime_scan_code">Scan the QR on the same Wi-Fi.</string>
+    <string name="ime_hide">Hide</string>
+    <string name="ime_space">Space</string>
+    <string name="ime_delete">Backspace</string>
+    <string name="ime_shift">Shift</string>
+    <string name="ime_new_line">New line</string>
+    <string name="ime_waiting_preview">Same Wi-Fi. Sample text only.</string>
+</resources>

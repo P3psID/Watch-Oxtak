@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <permission android:name="com.oxtak.grokaudit.permission.WARM_GROK" android:protectionLevel="signature" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <package android:name="ai.x.grok.bot" />
+        <package android:name="com.watchai.watchface" />
+    </queries>
+    <application
+        android:allowBackup="false"
+        android:label="Oxtak"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <activity
+            android:name=".ProbeActivity"
+            android:exported="true"
+            android:theme="@style/OxtakStartup"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".DictationPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.oxtak.grokaudit.permission"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+        <receiver
+            android:name=".GrokWarmupReceiver"
+            android:exported="true"
+            android:permission="com.oxtak.grokaudit.permission.WARM_GROK" />
+        <service
+            android:name=".ProbeService"
+            android:exported="true"
+            android:label="Oxtak · Grok Bot"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/probe_accessibility" />
+        </service>
+    </application>
+</manifest>

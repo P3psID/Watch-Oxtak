@@ -2,6 +2,17 @@
 # relay\ (contient un .env avec des clés), tools\ (APK, binaires) et watch-app\ restent hors dépôt.
 /*
 !/.gitignore
-!/HANDOFF-watchface-webview.md
+!/HANDOFF-watchface.md
 !/watchface/
-!/webview-test/
+!/grok-native/
+!/oxtak-keyboard/
+/oxtak-keyboard/*
+!/oxtak-keyboard/src/
+!/oxtak-keyboard/*.gradle.kts
+!/oxtak-keyboard/*.md
+!/oxtak-keyboard/gradle.properties
+!/oxtak-keyboard/gradlew
+!/oxtak-keyboard/gradlew.bat
+!/oxtak-keyboard/gradle/
+/oxtak-keyboard/gradle/*
+!/oxtak-keyboard/gradle/wrapper/
