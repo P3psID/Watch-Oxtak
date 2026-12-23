@@ -16,4 +16,10 @@ class WatchfaceHomeActivity : WatchfaceActivity() {
         super.onStart()
         if (FaceSettings.shouldReturnOnWake(this)) WakeService.start(this)
     }
+
+    override fun onResume() {
+        super.onResume()
+        // À chaque retour sur le cadran : rattrape une réinstallation d'Oxtak sans attendre un redémarrage.
+        OxtakSetup.enableAccessibility(this)
+    }
 }

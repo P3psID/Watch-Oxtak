@@ -1,11 +1,14 @@
 package com.watchai.watchface.onboarding
 
 import android.app.AlarmManager
+import android.app.role.RoleManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.Resources
 import android.icu.util.TimeZone
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.LocaleList
 import android.provider.Settings
 import android.util.Log
@@ -20,6 +23,17 @@ import java.util.Locale
  */
 object DeviceSettings {
     private const val TAG = "Onboarding"
+
+    /**
+     * La demande à présenter pour devenir l'appli d'accueil par défaut (rôle HOME), ou null si la
+     * watchface l'est déjà, ou si Android ne gère pas ce rôle (avant Android 10).
+     */
+    fun homeRoleRequest(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val roles = context.getSystemService(RoleManager::class.java) ?: return null
+        if (!roles.isRoleAvailable(RoleManager.ROLE_HOME) || roles.isRoleHeld(RoleManager.ROLE_HOME)) return null
+        return roles.createRequestRoleIntent(RoleManager.ROLE_HOME)
+    }
 
     /** Langues proposées en premier, dans cet ordre (si la ROM les contient). */
     private val MAIN_LANGUAGES = listOf(

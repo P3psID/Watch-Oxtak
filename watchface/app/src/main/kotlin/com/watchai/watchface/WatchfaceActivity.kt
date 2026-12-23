@@ -95,7 +95,10 @@ open class WatchfaceActivity : Activity() {
             state.copy(palette = adjacentPalette(previewPalette ?: state.palette, 1))
         }
 
-        updates = FaceUpdates(this) { redrawCards() }
+        updates = FaceUpdates(this) {
+            refreshSystemState()
+            redrawCards()
+        }
 
         val density = resources.displayMetrics.density
         val minDistance = 60 * density   // il faut glisser d'au moins 60 dp vers la gauche ou la droite
@@ -112,6 +115,7 @@ open class WatchfaceActivity : Activity() {
                 if (animating) return true
 
                 FaceSettings.setPalette(this@WatchfaceActivity, selected)
+                refreshSystemState()
                 closeCarousel()
                 return true
             }
@@ -166,6 +170,19 @@ open class WatchfaceActivity : Activity() {
                     dragging = false
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    // Glissement parti du bord haut : le panneau d'Android, en un seul geste comme ailleurs.
+                    // En plein écran, Android se contenterait d'afficher la barre d'état au premier geste.
+                    val fromTopEdge = previewPalette == null && !animating && startY < TOP_EDGE_DP * density
+                    val pulledDown = event.y - startY > 40 * density && event.y - startY > abs(event.x - startX)
+                    if (fromTopEdge && pulledDown) {
+                        startY = Float.MAX_VALUE // une seule ouverture par geste
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        gestures.onTouchEvent(cancel)
+                        cancel.recycle()
+                        openSystemPanel()
+                        return@setOnTouchListener true
+                    }
                     if (previewPalette != null && !animating) {
                         val dx = event.x - startX
                         val dy = event.y - startY
@@ -213,8 +230,21 @@ open class WatchfaceActivity : Activity() {
         setContentView(root)
     }
 
+    private var systemState: WatchfaceState? = null
+
+    /**
+     * Relit batterie, Wi-Fi, fuseau et palette. Appelé quand Android signale un changement ou quand le
+     * cadran réapparaît, JAMAIS pendant un dessin : chaque lecture interroge d'autres programmes d'Android.
+     * Mesuré sur la montre : à la fin de chaque glissement du carrousel, les trois cartes se redessinaient en
+     * 22 à 33 ms (au lieu de moins de 16), parce que chacune refaisait ces lectures. D'où les saccades.
+     */
+    private fun refreshSystemState() {
+        systemState = SystemState.read(this)
+    }
+
     private fun readFaceState(): WatchfaceState {
-        val state = SystemState.read(this)
+        val cached = systemState ?: SystemState.read(this).also { systemState = it }
+        val state = cached.copy(timeMillis = System.currentTimeMillis()) // l'heure, elle, est lue à chaque dessin
         if (isHomeScreen) return state
         val time = intent.getLongExtra(EXTRA_PHOTO_TIME, state.timeMillis)
         return if (time == state.timeMillis) state else state.copy(timeMillis = time)
@@ -295,6 +325,7 @@ open class WatchfaceActivity : Activity() {
         super.onResume()
         hideSystemBars()
         updates.start()
+        refreshSystemState() // batterie, Wi-Fi, palette ont pu changer pendant que le cadran était caché
         face.invalidate() // l'heure a pu changer pendant que l'écran était éteint
     }
 
@@ -422,6 +453,16 @@ open class WatchfaceActivity : Activity() {
         if (!isHomeScreen) finishAndRemoveTask()
     }
 
+    /** Ouvre le panneau d'Android (notifications et réglages rapides). Méthode cachée : autorisée par sysconfig. */
+    private fun openSystemPanel() {
+        try {
+            val statusBar = getSystemService("statusbar") ?: return
+            statusBar.javaClass.getMethod("expandNotificationsPanel").invoke(statusBar)
+        } catch (e: Exception) {
+            Log.w(TAG, "impossible d'ouvrir le panneau d'Android", e)
+        }
+    }
+
     /** Glissement vers la droite : confirmation d'abord, pour qu'un geste accidentel ne relance rien. */
     private fun askOnboardingReset() {
         AlertDialog.Builder(this)
@@ -471,6 +512,8 @@ open class WatchfaceActivity : Activity() {
         private const val OPEN_OXTAK = "com.oxtak.grokaudit.action.OPEN_OXTAK"
         private var warmupPending = false
         private const val EXTRA_PHOTO_TIME = "photo_time"
+        /** Hauteur de la bande, en haut de l'écran, d'où un glissement ouvre le panneau d'Android. */
+        private const val TOP_EDGE_DP = 28
 
         /**
          * Affiche la watchface devant tout le reste. Le lancement depuis l'arrière-plan passe

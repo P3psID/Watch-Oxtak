@@ -42,8 +42,8 @@ import java.util.Locale
  */
 class OnboardingActivity : Activity() {
 
-    /** L'ordre des étapes. */
-    private enum class Step { WELCOME, LANGUAGE, WIFI, TIMEZONE }
+    /** L'ordre des étapes. HOME_ROLE n'a pas d'écran à nous : c'est une fenêtre d'Android (voir askHomeRole). */
+    private enum class Step { WELCOME, LANGUAGE, WIFI, TIMEZONE, HOME_ROLE }
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private var step = Step.WELCOME
@@ -107,11 +107,48 @@ class OnboardingActivity : Activity() {
 
     private fun next() {
         val following = Step.entries.getOrNull(step.ordinal + 1)
-        if (following == null) finishOnboarding() else goTo(following)
+        if (following == null) completeOnboarding() else goTo(following)
     }
 
-    private fun finishOnboarding() {
-        Log.i(TAG, "assistant terminé")
+    /**
+     * Dernière étape : faire de la watchface « l'appli d'accueil par défaut » d'Android (rôle HOME). Sans ce
+     * réglage, le glissement rapide depuis le bas mène au bureau d'origine. L'appli n'a pas le droit de se
+     * l'attribuer : Android affiche sa propre fenêtre de confirmation.
+     *
+     * Piège mesuré : après « Set as default », Android relance lui-même l'écran d'accueil de l'appli, c'est-à-dire
+     * cet assistant, dans un NOUVEL écran ; l'ancien ne reçoit jamais la réponse. D'où l'étape mémorisée : le
+     * nouvel écran revient ici, voit que c'est fait, et termine. La question n'est posée qu'une fois.
+     */
+    private fun askHomeRole() {
+        val request = DeviceSettings.homeRoleRequest(this)
+        if (request == null || prefs.getBoolean(KEY_ROLE_ASKED, false)) {
+            completeOnboarding()
+            return
+        }
+        prefs.edit().putBoolean(KEY_ROLE_ASKED, true).commit() // écrit tout de suite : l'écran peut être remplacé
+        screen(title = null, content = View(this)) // fond noir derrière la fenêtre d'Android
+        try {
+            @Suppress("DEPRECATION") // suffisant ici : un seul résultat, dans cette activité
+            startActivityForResult(request, REQUEST_HOME_ROLE)
+        } catch (e: Exception) {
+            Log.w(TAG, "fenêtre « appli d'accueil » indisponible", e)
+            completeOnboarding()
+        }
+    }
+
+    /** Réponse de la fenêtre d'Android, si cet écran est encore là pour la recevoir. */
+    @Deprecated("Voir askHomeRole.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_HOME_ROLE) return
+        Log.i(TAG, if (resultCode == RESULT_OK) "watchface = accueil par défaut" else "accueil par défaut refusé")
+        completeOnboarding()
+    }
+
+    private fun completeOnboarding() {
+        if (isFinishing) return // la réponse et la relance d'Android peuvent arriver toutes les deux
+        Log.i(TAG, "assistant terminé (accueil par défaut : ${DeviceSettings.homeRoleRequest(this) == null})")
         prefs.edit().clear().apply()
         packageManager.setComponentEnabledSetting(
             ComponentName(this, OnboardingActivity::class.java),
@@ -130,6 +167,7 @@ class OnboardingActivity : Activity() {
             Step.LANGUAGE -> renderLanguage()
             Step.WIFI -> renderWifi()
             Step.TIMEZONE -> renderTimeZone()
+            Step.HOME_ROLE -> askHomeRole()
         }
     }
 
@@ -300,6 +338,8 @@ class OnboardingActivity : Activity() {
         private const val TAG = "Onboarding"
         private const val PREFS = "onboarding"
         private const val KEY_STEP = "step"
+        private const val KEY_ROLE_ASKED = "home_role_asked"
+        private const val REQUEST_HOME_ROLE = 1
 
         /**
          * Relance l'assistant depuis le début. Il s'était désactivé à la fin du premier passage : on le

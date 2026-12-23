@@ -51,9 +51,6 @@ if ($LASTEXITCODE -ne 0) { Stop-Install "APK non copie." }
 if ($LASTEXITCODE -ne 0) { Stop-Install "droits non appliques. NE PAS redemarrer." }
 
 & $Adb -s $Serial reboot; Wait-Boot
-# Android 13 memorise a part « l'appli d'accueil par defaut » (role HOME), que lit le glissement depuis le bas.
-# Sans ce reglage, ce geste mene au bureau Android d'origine au lieu de la watchface. Une seule fois suffit.
-& $Adb -s $Serial shell cmd role add-role-holder android.app.role.HOME com.watchai.watchface
-if ($LASTEXITCODE -ne 0) { Stop-Install "watchface non definie comme accueil par defaut : relancer ce script." }
+# L'appli d'accueil par defaut (role HOME) et l'accessibilite d'Oxtak sont reglees par l'appli elle-meme.
 Write-Host "Installe : $((& $Adb -s $Serial shell pm path com.watchai.watchface | Out-String).Trim())" -ForegroundColor Green
 Write-Host "Rappel : si les services Google sont installes, relancer leurs correctifs apres ce redemarrage."

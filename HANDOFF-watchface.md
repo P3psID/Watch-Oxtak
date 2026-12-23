@@ -10,10 +10,11 @@ L’appli est le seul écran d’accueil de la montre : l’utilisateur ne voit 
 - **Glissement vers la gauche** : ouvre Oxtak (`com.oxtak.grokaudit`).
 - **Glissement vers la droite** : propose « Reset the onboarding? ». Sert aussi à changer de Wi-Fi sans PC.
 - **Glissement vers le haut** : rien, volontairement.
+- **Glissement depuis le bord haut** : réglages rapides d’Android, comme d’habitude.
 - **Appui long** : carrousel de palettes. Glisse horizontalement pour les parcourir, puis touche le cadran pour mémoriser ton choix.
 - Depuis le cadran verrouillé, Android demande le déverrouillage si nécessaire avant d’ouvrir quoi que ce soit.
 
-**Verrouillage** (`Kiosk.kt`), appliqué par l’appli à chaque démarrage, sans PC : écran des applis récentes désactivé, panneau du haut bloqué, aucun geste ne mène au bureau Android d’origine.
+**Verrouillage** (`Kiosk.kt`), appliqué par l’appli à chaque démarrage, sans PC : écran des applis récentes désactivé, aucun geste ne mène au bureau Android d’origine.
 
 ## Clé de signature
 
@@ -29,7 +30,14 @@ powershell -ExecutionPolicy Bypass -File .\watchface\system\installer.ps1
 $watchAdb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
 ```
 
-`installer.ps1` retire une éventuelle copie ordinaire de l’appli, copie l’APK et ses deux fichiers de droits (`watchface/system/`), redémarre la montre, puis fait de la watchface l’« appli d’accueil par défaut » d’Android (rôle HOME). Sans ce dernier réglage, le glissement rapide depuis le bas mène au bureau Android d’origine. Si la montre ne répond plus après le redémarrage (câble USB), la rebrancher et relancer le script. Toute permission privilégiée ajoutée au manifeste doit aussi être ajoutée à `privapp-permissions-com.watchai.watchface.xml`, sinon la montre peut ne plus démarrer.
+`installer.ps1` retire une éventuelle copie ordinaire de l’appli, copie l’APK et ses deux fichiers de droits (`watchface/system/`), puis redémarre la montre. Si la montre ne répond plus après le redémarrage (câble USB), la rebrancher et relancer le script.
+
+Ce que l’appli règle elle-même, sans PC :
+
+- **Appli d’accueil par défaut** (rôle HOME d’Android) : demandée à la fin de l’onboarding, Android affiche sa propre fenêtre de confirmation. Sans ce réglage, le glissement rapide depuis le bas mène au bureau Android d’origine. Pour la redemander : glissement vers la droite, « Reset ». Attention : après un refus, Android ajoute « Don't ask again » ; une fois cochée (ou après deux refus), il refuse toute nouvelle demande sans rien afficher. Seul recours : `adb shell cmd role add-role-holder android.app.role.HOME com.watchai.watchface`.
+- **Service d’accessibilité d’Oxtak** (`OxtakSetup.kt`) : rallumé à chaque affichage du cadran s’il est éteint, par exemple après une réinstallation d’Oxtak.
+
+Toute permission privilégiée ajoutée au manifeste doit aussi être ajoutée à `privapp-permissions-com.watchai.watchface.xml`, sinon la montre peut ne plus démarrer.
 
 La Joystar cible a exactement le numéro de série `0123456789`. La montre `0123456789ABCDEF` appartient à un autre projet.
 
@@ -46,6 +54,7 @@ Pour ouvrir un aperçu avec une heure et une batterie simulées, lance la comman
 | `WatchfaceActivity.kt`, `WatchfaceHomeActivity.kt` | Cadran, gestes (Oxtak, onboarding) et carrousel |
 | `onboarding/OnboardingActivity.kt`, `onboarding/DeviceSettings.kt` | Onboarding et réglages système (langue, fuseau) |
 | `Kiosk.kt` | Verrouillage de la montre |
+| `OxtakSetup.kt` | Rallume le service d’accessibilité d’Oxtak |
 | `FaceSettings.kt`, `FacePalette.kt` | Palette et réglages persistants |
 | `WatchfaceRenderer.kt`, `WatchfaceState.kt` | Rendu et données du cadran |
 | `PreviewActivity.kt` | Aperçu et réglages (développement, ouvert par adb) |

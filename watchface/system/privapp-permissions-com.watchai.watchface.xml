@@ -10,7 +10,7 @@
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />
         <permission name="android.permission.SET_TIME_ZONE" />
         <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
-        <permission name="android.permission.STATUS_BAR" />
+        <permission name="android.permission.EXPAND_STATUS_BAR" />
         <permission name="com.oxtak.grokaudit.permission.WARM_GROK" />
         <permission name="android.permission.ACCESS_WIFI_STATE" />
         <permission name="android.permission.ACCESS_NETWORK_STATE" />
