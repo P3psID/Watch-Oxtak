@@ -142,7 +142,10 @@ internal class OxtakScreen(
             composerLayout = layout
             // Dictating from the home screen: a small logo, and the text box takes all the remaining
             // height so the transcribed prompt is easy to read. The buttons keep their size.
+            // Dictating in a conversation: the text box takes two thirds of the height, the last
+            // messages stay visible in the remaining third.
             val dictationScreen = expanded && !inChat
+            val chatDictation = expanded && inChat
             homeLogo.layoutParams = (homeLogo.layoutParams as LinearLayout.LayoutParams).apply {
                 height = d(if (dictationScreen) 72 else 225)
             }
@@ -151,8 +154,12 @@ internal class OxtakScreen(
             homeMark.layoutParams = LayoutParams(d(mark), d(mark), Gravity.CENTER)
             composer.background = context.shape(Color.BLACK, if (expanded) 27 else 39, 0xffc7c7c7.toInt(), borderWidth = 2)
             composer.layoutParams = (composer.layoutParams as LinearLayout.LayoutParams).apply {
-                height = if (dictationScreen) 0 else d(if (expanded) 134 else 78)
-                weight = if (dictationScreen) 1f else 0f
+                height = if (dictationScreen || chatDictation) 0 else d(78)
+                weight = when {
+                    dictationScreen -> 1f // all the room under the small logo
+                    chatDictation -> 2f   // against the conversation's 1f
+                    else -> 0f
+                }
                 leftMargin = d(if (expanded) 21 else 11)
                 rightMargin = leftMargin
                 bottomMargin = d(if (inChat) 29 else 12)
@@ -170,10 +177,11 @@ internal class OxtakScreen(
             cancel.layoutParams = composerButton(Gravity.START, 52, 8)
             send.layoutParams = composerButton(Gravity.END, 52, 8)
             confirm.layoutParams = composerButton(Gravity.END, 52, 8)
-            captureIndicator.layoutParams = LayoutParams(MATCH_PARENT, d(52), Gravity.BOTTOM).apply {
+            // Wave + "Listening…": as tall as its content. A fixed 52 dp cut the bottom of the 18 sp text.
+            captureIndicator.layoutParams = LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
                 leftMargin = d(64)
                 rightMargin = d(64)
-                bottomMargin = d(10)
+                bottomMargin = d(12)
             }
         }
         val placeholder = !state.dictating && state.draft.isEmpty()
