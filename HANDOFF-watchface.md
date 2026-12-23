@@ -12,6 +12,7 @@ L’appli est le seul écran d’accueil de la montre : l’utilisateur ne voit 
 - **Glissement vers le haut** : rien, volontairement.
 - **Glissement depuis le bord haut** : réglages rapides d’Android, comme d’habitude.
 - **Appui long** : carrousel de palettes. Glisse horizontalement pour les parcourir, puis touche le cadran pour mémoriser ton choix.
+- **2e bouton physique** (pas celui de marche/arrêt) : « retour », dans toutes les applis (`BackButtonService.kt`). Il envoie la touche F1, que ce service transforme. Sur le cadran, « retour » ne fait rien ; dans le carrousel, il le referme sans changer de couleur. Dans Oxtak, il n'agit que pendant une dictée (c'est Oxtak qui décide).
 - Depuis le cadran verrouillé, Android demande le déverrouillage si nécessaire avant d’ouvrir quoi que ce soit.
 
 **Verrouillage** (`Kiosk.kt`), appliqué par l’appli à chaque démarrage, sans PC : écran des applis récentes désactivé, aucun geste ne mène au bureau Android d’origine.
@@ -35,7 +36,7 @@ $watchAdb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
 Ce que l’appli règle elle-même, sans PC :
 
 - **Appli d’accueil par défaut** (rôle HOME d’Android) : demandée à la fin de l’onboarding, Android affiche sa propre fenêtre de confirmation. Sans ce réglage, le glissement rapide depuis le bas mène au bureau Android d’origine. Pour la redemander : glissement vers la droite, « Reset ». Attention : après un refus, Android ajoute « Don't ask again » ; une fois cochée (ou après deux refus), il refuse toute nouvelle demande sans rien afficher. Seul recours : `adb shell cmd role add-role-holder android.app.role.HOME com.watchai.watchface`.
-- **Service d’accessibilité d’Oxtak** (`OxtakSetup.kt`) : rallumé à chaque affichage du cadran s’il est éteint, par exemple après une réinstallation d’Oxtak.
+- **Services d’accessibilité** d’Oxtak et du bouton retour (`AccessibilitySetup.kt`) : rallumés à chaque affichage du cadran s’ils sont éteints, par exemple après une réinstallation d’Oxtak.
 
 Toute permission privilégiée ajoutée au manifeste doit aussi être ajoutée à `privapp-permissions-com.watchai.watchface.xml`, sinon la montre peut ne plus démarrer.
 
@@ -54,7 +55,7 @@ Pour ouvrir un aperçu avec une heure et une batterie simulées, lance la comman
 | `WatchfaceActivity.kt`, `WatchfaceHomeActivity.kt` | Cadran, gestes (Oxtak, onboarding) et carrousel |
 | `onboarding/OnboardingActivity.kt`, `onboarding/DeviceSettings.kt` | Onboarding et réglages système (langue, fuseau) |
 | `Kiosk.kt` | Verrouillage de la montre |
-| `OxtakSetup.kt` | Rallume le service d’accessibilité d’Oxtak |
+| `AccessibilitySetup.kt`, `BackButtonService.kt` | Services d’accessibilité : Oxtak, et le 2e bouton devenu « retour » |
 | `FaceSettings.kt`, `FacePalette.kt` | Palette et réglages persistants |
 | `WatchfaceRenderer.kt`, `WatchfaceState.kt` | Rendu et données du cadran |
 | `PreviewActivity.kt` | Aperçu et réglages (développement, ouvert par adb) |

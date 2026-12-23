@@ -5,6 +5,10 @@
     <string name="wallpaper_description">Cadran à segments : heure, date, batterie et Wi-Fi.</string>
     <string name="oxtak_unavailable">Oxtak unavailable</string>
 
+    <!-- Visibles dans les réglages d'accessibilité d'Android. -->
+    <string name="back_button_service_label">Watch back button</string>
+    <string name="back_button_service_description">Turns the watch\'s second button into a Back button. It only reads the physical buttons.</string>
+
     <!-- Glissement vers la droite sur la watchface. Volontairement en anglais pour toutes les langues. -->
     <string name="reset_onboarding_title">Reset the onboarding?</string>
     <string name="reset_onboarding_message">The setup will start again: language, Wi-Fi and time zone.</string>

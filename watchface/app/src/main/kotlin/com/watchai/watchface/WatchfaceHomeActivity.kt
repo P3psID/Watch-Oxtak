@@ -19,7 +19,7 @@ class WatchfaceHomeActivity : WatchfaceActivity() {
 
     override fun onResume() {
         super.onResume()
-        // À chaque retour sur le cadran : rattrape une réinstallation d'Oxtak sans attendre un redémarrage.
-        OxtakSetup.enableAccessibility(this)
+        // À chaque retour sur le cadran : Oxtak et le bouton retour, rallumés s'ils ont été éteints.
+        AccessibilitySetup.enableServices(this)
     }
 }

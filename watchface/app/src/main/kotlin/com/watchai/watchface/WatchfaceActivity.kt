@@ -352,6 +352,21 @@ open class WatchfaceActivity : Activity() {
         redrawCards()
     }
 
+    /**
+     * « Retour » (2e bouton ou geste) : referme le carrousel sans changer de couleur. Sur l'écran d'accueil,
+     * ne fait rien : sinon Android met le cadran en arrière-plan et montre l'appli d'en dessous (Grok Bot).
+     */
+    @Deprecated("Suffisant ici : pas de navigation prédictive sur la montre.")
+    override fun onBackPressed() {
+        if (previewPalette != null) {
+            if (!animating) closeCarousel()
+            return
+        }
+        if (isHomeScreen) return
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
