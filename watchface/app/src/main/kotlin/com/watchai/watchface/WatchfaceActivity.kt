@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
@@ -23,14 +24,14 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.Toast
 import kotlin.math.abs
-import android.graphics.Outline
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
+import java.util.concurrent.Executors
 import com.watchai.watchface.onboarding.OnboardingActivity
 import java.io.ByteArrayOutputStream
 
@@ -56,10 +57,26 @@ open class WatchfaceActivity : Activity() {
 
     private var previewPalette: FacePalette? = null
 
+    /*
+     * Carrousel des couleurs : trois PHOTOS du cadran (une par couleur), et non trois cadrans dessinés.
+     * Chaque cadran compte ~250 formes inclinées (segments, points des lettres) ; les redessiner à chaque
+     * image du glissement saccadait sur cette montre (mesuré : 13 à 16 % d'images en retard, jusqu'à 36 ms).
+     * Une photo se déplace pour presque rien. À la fin d'un glissement, on échange les photos.
+     */
     private lateinit var carousel: FrameLayout
-    private lateinit var previousFace: WatchfaceView
-    private lateinit var nextFace: WatchfaceView
+    private lateinit var previousCard: ImageView
+    private lateinit var currentCard: ImageView
+    private lateinit var nextCard: ImageView
     private lateinit var selectionHint: TextView
+
+    /** Les photos par couleur, faites à l'ouverture du carrousel et libérées à sa fermeture. */
+    private val snapshots = HashMap<FacePalette, Bitmap>()
+    private val snapshotRenderer by lazy { WatchfaceRenderer(this) }        // fil principal
+    private val backgroundRenderer by lazy { WatchfaceRenderer(this) }      // fil d'arrière-plan
+    private val snapshotThreadLazy = lazy { Executors.newSingleThreadExecutor() }
+    private val snapshotThread by snapshotThreadLazy
+    /** Change à chaque ouverture, fermeture ou rafraîchissement : un résultat périmé est ignoré. */
+    private var snapshotGeneration = 0
 
     private var animating = false
     private var openingOxtak = false
@@ -85,15 +102,9 @@ open class WatchfaceActivity : Activity() {
             state.copy(palette = previewPalette ?: state.palette)
         }
 
-        previousFace = WatchfaceView(this) {
-            val state = readFaceState()
-            state.copy(palette = adjacentPalette(previewPalette ?: state.palette, -1))
-        }
-
-        nextFace = WatchfaceView(this) {
-            val state = readFaceState()
-            state.copy(palette = adjacentPalette(previewPalette ?: state.palette, 1))
-        }
+        previousCard = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        currentCard = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        nextCard = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
 
         updates = FaceUpdates(this) {
             refreshSystemState()
@@ -121,24 +132,20 @@ open class WatchfaceActivity : Activity() {
             }
         })
 
-        val corners = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, 22 * density)
-            }
-        }
-        for (card in listOf(previousFace, face, nextFace)) {
-            card.outlineProvider = corners
-        }
-        for (card in listOf(previousFace, nextFace)) {
-            card.scaleX = cardScale
-            card.scaleY = cardScale
-            card.clipToOutline = true
+        // Les coins arrondis des cartes sont dans les photos elles-mêmes (renderSnapshot) : aucun découpage à
+        // l'affichage, qui coûtait à la carte graphique à chaque image du glissement.
+        for (card in listOf(previousCard, currentCard, nextCard)) {
             card.visibility = View.INVISIBLE
         }
+        for (card in listOf(previousCard, nextCard)) {
+            card.scaleX = cardScale
+            card.scaleY = cardScale
+        }
         carousel = FrameLayout(this).apply {
-            addView(previousFace, MATCH_PARENT, MATCH_PARENT)
-            addView(nextFace, MATCH_PARENT, MATCH_PARENT)
+            addView(previousCard, MATCH_PARENT, MATCH_PARENT)
+            addView(nextCard, MATCH_PARENT, MATCH_PARENT)
             addView(face, MATCH_PARENT, MATCH_PARENT)
+            addView(currentCard, MATCH_PARENT, MATCH_PARENT) // par-dessus le cadran, seulement pendant le carrousel
         }
         selectionHint = TextView(this).apply {
             text = "← Swipe to browse →\nTap to select"
@@ -148,6 +155,11 @@ open class WatchfaceActivity : Activity() {
             visibility = View.INVISIBLE
         }
         val root = FrameLayout(this).apply {
+            // Les cartes voisines débordent du carrousel, et c'est son PARENT (ici) qui décide s'il est coupé à
+            // ses bords. Coupé, la carte qui arrive pendant un glissement n'était qu'une bande de ~20 pixels,
+            // puis apparaissait d'un coup en entier à la fin : c'était la « saccade » vue à l'œil.
+            // L'écran, lui, coupe toujours ce qui sort de la montre.
+            clipChildren = false
             setBackgroundColor(Color.rgb(28, 28, 28))
             addView(carousel, MATCH_PARENT, MATCH_PARENT)
             addView(
@@ -260,22 +272,64 @@ open class WatchfaceActivity : Activity() {
 
     private fun redrawCards() {
         face.invalidate()
-        previousFace.invalidate()
-        nextFace.invalidate()
+        // Carrousel ouvert : l'heure ou la batterie a changé, on refait les photos sans bloquer l'écran.
+        if (previewPalette != null) renderSnapshotsInBackground(FacePalette.entries, replace = true)
+    }
+
+    /** Photo du cadran dans une couleur, à la taille de l'écran, coins arrondis compris (fond transparent). */
+    private fun renderSnapshot(renderer: WatchfaceRenderer, palette: FacePalette, state: WatchfaceState, w: Int, h: Int): Bitmap =
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+            val canvas = Canvas(it)
+            val radius = CARD_CORNER_DP * resources.displayMetrics.density
+            canvas.clipPath(Path().apply { addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, Path.Direction.CW) })
+            renderer.draw(canvas, w, h, state.copy(palette = palette))
+            it.prepareToDraw() // envoie la photo à la carte graphique dès maintenant, pas au premier affichage
+        }
+
+    /** La photo d'une couleur ; faite tout de suite si l'arrière-plan ne l'a pas encore livrée. */
+    private fun snapshot(palette: FacePalette): Bitmap = snapshots.getOrPut(palette) {
+        renderSnapshot(snapshotRenderer, palette, readFaceState(), face.width.coerceAtLeast(1), face.height.coerceAtLeast(1))
+    }
+
+    private fun renderSnapshotsInBackground(palettes: List<FacePalette>, replace: Boolean) {
+        val generation = ++snapshotGeneration
+        val state = readFaceState()
+        val w = face.width.coerceAtLeast(1)
+        val h = face.height.coerceAtLeast(1)
+        snapshotThread.execute {
+            val made = palettes.associateWith { renderSnapshot(backgroundRenderer, it, state, w, h) }
+            runOnUiThread {
+                if (generation != snapshotGeneration || previewPalette == null) return@runOnUiThread
+                if (replace) snapshots.putAll(made) else made.forEach { (palette, bitmap) -> snapshots.putIfAbsent(palette, bitmap) }
+                showCards()
+            }
+        }
+    }
+
+    /** Met dans les trois cartes les photos de la couleur choisie et de ses deux voisines. */
+    private fun showCards() {
+        val current = previewPalette ?: return
+        currentCard.setImageBitmap(snapshot(current))
+        previousCard.setImageBitmap(snapshot(adjacentPalette(current, -1)))
+        nextCard.setImageBitmap(snapshot(adjacentPalette(current, 1)))
     }
 
     private fun openCarousel() {
-        previewPalette = FaceSettings.palette(this)
-        previousFace.translationX = -cardSpacing()
-        nextFace.translationX = cardSpacing()
-        previousFace.visibility = View.VISIBLE
-        nextFace.visibility = View.VISIBLE
+        val current = FaceSettings.palette(this)
+        previewPalette = current
+        showCards() // la couleur actuelle et ses deux voisines, tout de suite
+        renderSnapshotsInBackground(FacePalette.entries.filter { it !in snapshots }, replace = false) // les autres
+
+        previousCard.translationX = -cardSpacing()
+        nextCard.translationX = cardSpacing()
+        currentCard.scaleX = 1f
+        currentCard.scaleY = 1f
+        for (card in listOf(previousCard, currentCard, nextCard)) card.visibility = View.VISIBLE
+        face.visibility = View.INVISIBLE // la photo identique prend sa place
         selectionHint.visibility = View.VISIBLE
-        face.clipToOutline = true
-        redrawCards()
 
         animating = true
-        face.animate()
+        currentCard.animate()
             .scaleX(cardScale)
             .scaleY(cardScale)
             .setDuration(transitionDuration)
@@ -295,7 +349,7 @@ open class WatchfaceActivity : Activity() {
             .withEndAction {
                 previewPalette = adjacentPalette(current, direction)
                 carousel.translationX = 0f
-                redrawCards()
+                showCards() // on échange les photos : rien n'est redessiné
                 animating = false
             }
             .start()
@@ -303,19 +357,23 @@ open class WatchfaceActivity : Activity() {
 
     private fun closeCarousel() {
         animating = true
-        previousFace.visibility = View.INVISIBLE
-        nextFace.visibility = View.INVISIBLE
+        previousCard.visibility = View.INVISIBLE
+        nextCard.visibility = View.INVISIBLE
         selectionHint.visibility = View.INVISIBLE
 
-        face.animate()
+        currentCard.animate()
             .scaleX(1f)
             .scaleY(1f)
             .setDuration(transitionDuration)
             .setInterpolator(easing)
             .withEndAction {
-                face.clipToOutline = false
                 previewPalette = null
+                face.visibility = View.VISIBLE
                 face.invalidate()
+                currentCard.visibility = View.INVISIBLE
+                for (card in listOf(previousCard, currentCard, nextCard)) card.setImageDrawable(null)
+                snapshotGeneration++
+                snapshots.clear() // ~4 Mo rendus à la mémoire
                 animating = false
             }
             .start()
@@ -343,6 +401,11 @@ open class WatchfaceActivity : Activity() {
     override fun onStop() {
         unregisterReceiver(unlocked)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (snapshotThreadLazy.isInitialized()) snapshotThread.shutdownNow()
+        super.onDestroy()
     }
 
     // L'activité singleTask peut recevoir un lancement de l'aperçu ou du service de réveil.
@@ -529,6 +592,8 @@ open class WatchfaceActivity : Activity() {
         private const val EXTRA_PHOTO_TIME = "photo_time"
         /** Hauteur de la bande, en haut de l'écran, d'où un glissement ouvre le panneau d'Android. */
         private const val TOP_EDGE_DP = 28
+        /** Rayon des coins arrondis des cartes du carrousel. */
+        private const val CARD_CORNER_DP = 22
 
         /**
          * Affiche la watchface devant tout le reste. Le lancement depuis l'arrière-plan passe

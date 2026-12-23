@@ -17,7 +17,9 @@ import java.util.Calendar
  */
 class WatchfaceRenderer(context: Context) {
 
-    private val logo = requireNotNull(context.getDrawable(R.drawable.watchface_logo)).apply {
+    // mutate() : chaque dessinateur a son propre logo. Le carrousel dessine ses photos sur un autre fil, et
+    // Android partage sinon l'état interne du logo vectoriel entre toutes ses copies.
+    private val logo = requireNotNull(context.getDrawable(R.drawable.watchface_logo)).mutate().apply {
         setBounds(280, 24, 336, 80)
     }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
