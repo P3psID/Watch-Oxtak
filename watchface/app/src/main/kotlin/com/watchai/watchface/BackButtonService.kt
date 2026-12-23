@@ -1,30 +1,59 @@
 package com.watchai.watchface
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Fait du 2e bouton physique de la montre un bouton « retour », dans toutes les applis.
+ * Le 2e bouton physique de la montre :
+ * - dans Oxtak (et Grok Bot, qu'Oxtak affiche par-dessous) : retour au cadran, comme le glissement depuis
+ *   le bas. Oxtak ne gère pas « retour » lui-même ;
+ * - partout ailleurs (réglages, onboarding, fenêtres d'Android) : « retour ».
  *
  * Ce bouton (périphérique « rotary_key ») envoie la touche F1, qu'aucune appli n'utilise. Un service
  * d'accessibilité voit les touches physiques AVANT les applis : on intercepte F1 et on demande à Android
- * l'action « retour », comme le geste habituel. Les autres touches passent sans changement. Le service ne
- * lit rien d'autre : ni l'écran, ni le texte (voir res/xml/back_button_service.xml).
+ * l'action voulue. Les autres touches passent sans changement. Le service ne lit ni l'écran ni le texte
+ * (voir res/xml/back_button_service.xml).
+ *
+ * L'appli au premier plan est demandée à Android AU MOMENT de l'appui (permission système REAL_GET_TASKS).
+ * Mesuré : suivre les changements de fenêtre ne suffisait pas, Android recrée parfois le service en cours de
+ * route et il perdait cette information.
  *
  * Il est activé par la watchface elle-même (AccessibilitySetup), sans PC.
- * Plus tard, dans la ROM, un fichier de touches (« key 59 BACK ») pourra remplacer ce service.
  */
 class BackButtonService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_F1) return false // les autres touches suivent leur chemin
-        // Un appui = un « retour », au relâchement ; l'enfoncement (et sa répétition si on le tient) est avalé.
-        if (event.action == KeyEvent.ACTION_UP) performGlobalAction(GLOBAL_ACTION_BACK)
+        // Un appui = une action, au relâchement ; l'enfoncement (et sa répétition si on le tient) est avalé.
+        if (event.action == KeyEvent.ACTION_UP) {
+            val app = foregroundApp()
+            val home = app in GO_HOME_FROM
+            Log.i(TAG, "bouton dans $app : ${if (home) "accueil" else "retour"}")
+            performGlobalAction(if (home) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
+        }
         return true
+    }
+
+    /** L'appli de la tâche au premier plan (le panneau du haut, par-dessus, n'en est pas une). */
+    @Suppress("DEPRECATION") // limitée aux tâches de l'appli SAUF avec REAL_GET_TASKS, accordée aux applis système
+    private fun foregroundApp(): String? = try {
+        getSystemService(ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity?.packageName
+    } catch (e: SecurityException) {
+        Log.w(TAG, "appli au premier plan illisible", e)
+        null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
+
+    private companion object {
+        const val TAG = "BackButton"
+
+        /** Applis d'où le bouton ramène au cadran au lieu de faire « retour ». */
+        val GO_HOME_FROM = setOf("com.oxtak.grokaudit", "ai.x.grok.bot")
+    }
 }

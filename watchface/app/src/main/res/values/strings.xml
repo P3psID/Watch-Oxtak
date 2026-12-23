@@ -7,7 +7,7 @@
 
     <!-- Visibles dans les réglages d'accessibilité d'Android. -->
     <string name="back_button_service_label">Watch back button</string>
-    <string name="back_button_service_description">Turns the watch\'s second button into a Back button. It only reads the physical buttons.</string>
+    <string name="back_button_service_description">Turns the watch\'s second button into a Back button, or a Home button in Oxtak. It only reads the physical buttons.</string>
 
     <!-- Glissement vers la droite sur la watchface. Volontairement en anglais pour toutes les langues. -->
     <string name="reset_onboarding_title">Reset the onboarding?</string>

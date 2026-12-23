@@ -12,7 +12,7 @@ L’appli est le seul écran d’accueil de la montre : l’utilisateur ne voit 
 - **Glissement vers le haut** : rien, volontairement.
 - **Glissement depuis le bord haut** : réglages rapides d’Android, comme d’habitude.
 - **Appui long** : carrousel de palettes. Glisse horizontalement pour les parcourir, puis touche le cadran pour mémoriser ton choix.
-- **2e bouton physique** (pas celui de marche/arrêt) : « retour », dans toutes les applis (`BackButtonService.kt`). Il envoie la touche F1, que ce service transforme. Sur le cadran, « retour » ne fait rien ; dans le carrousel, il le referme sans changer de couleur. Dans Oxtak, il n'agit que pendant une dictée (c'est Oxtak qui décide).
+- **2e bouton physique** (pas celui de marche/arrêt), via `BackButtonService.kt` (il envoie la touche F1, que ce service transforme) : dans Oxtak, retour au cadran, comme le glissement depuis le bas ; ailleurs, « retour » (réglages, onboarding, fenêtres d'Android). Sur le cadran il ne fait rien ; dans le carrousel, il le referme sans changer de couleur.
 - Depuis le cadran verrouillé, Android demande le déverrouillage si nécessaire avant d’ouvrir quoi que ce soit.
 
 **Verrouillage** (`Kiosk.kt`), appliqué par l’appli à chaque démarrage, sans PC : écran des applis récentes désactivé, aucun geste ne mène au bureau Android d’origine.
