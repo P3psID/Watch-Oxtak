@@ -24,11 +24,10 @@ internal class OxtakScreen(
     private val actions: ScreenActions,
 ) : FrameLayout(context) {
     private val body = column()
-    private val header = FrameLayout(context)
+    private val homeMark = BotMark(context)
     private val homeLogo = FrameLayout(context).apply {
-        addView(BotMark(context), LayoutParams(d(110), d(110), Gravity.CENTER))
+        addView(homeMark, LayoutParams(d(110), d(110), Gravity.CENTER))
     }
-    private val chatLogo = BotMark(context)
     private val clock = Chronometer(context).apply {
         textSize = 22f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -97,8 +96,7 @@ internal class OxtakScreen(
         isFocusableInTouchMode = true
         setBackgroundColor(Color.BLACK)
         addView(body, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        body.addView(header, lp(MATCH_PARENT, d(80)))
-        header.addView(chatLogo, LayoutParams(d(64), d(64), Gravity.CENTER))
+        // No logo above the conversation: the messages use the whole screen.
         val callContent = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(FrameLayout(context).apply {
@@ -142,13 +140,19 @@ internal class OxtakScreen(
         val layout = inChat to expanded
         if (layout != composerLayout) {
             composerLayout = layout
+            // Dictating from the home screen: a small logo, and the text box takes all the remaining
+            // height so the transcribed prompt is easy to read. The buttons keep their size.
+            val dictationScreen = expanded && !inChat
             homeLogo.layoutParams = (homeLogo.layoutParams as LinearLayout.LayoutParams).apply {
-                height = d(if (expanded) 180 else 225)
+                height = d(if (dictationScreen) 72 else 225)
             }
-            homeLogo.setPadding(0, d(if (expanded) 22 else 30), 0, 0)
+            homeLogo.setPadding(0, d(if (dictationScreen) 8 else 30), 0, 0)
+            val mark = if (dictationScreen) 56 else 110
+            homeMark.layoutParams = LayoutParams(d(mark), d(mark), Gravity.CENTER)
             composer.background = context.shape(Color.BLACK, if (expanded) 27 else 39, 0xffc7c7c7.toInt(), borderWidth = 2)
             composer.layoutParams = (composer.layoutParams as LinearLayout.LayoutParams).apply {
-                height = d(if (expanded) 134 else 78)
+                height = if (dictationScreen) 0 else d(if (expanded) 134 else 78)
+                weight = if (dictationScreen) 1f else 0f
                 leftMargin = d(if (expanded) 21 else 11)
                 rightMargin = leftMargin
                 bottomMargin = d(if (inChat) 29 else 12)
@@ -235,7 +239,6 @@ internal class OxtakScreen(
         callStage.visibility = if (voiceMode) VISIBLE else GONE
         controls.visibility = if (voiceMode) VISIBLE else GONE
         homeLogo.visibility = if (!voiceMode && !inChat) VISIBLE else GONE
-        header.visibility = if (!voiceMode && inChat) VISIBLE else GONE
         transcript.visibility = if (!voiceMode && inChat) VISIBLE else GONE
         if (!voiceMode && inChat) transcript.submit(state.messages)
         busy.visibility = if (state.sending && inChat && !voiceMode) VISIBLE else GONE
