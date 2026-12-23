@@ -19,7 +19,15 @@ L’appli est le seul écran d’accueil de la montre : l’utilisateur ne voit 
 
 ## Clé de signature
 
-La watchface et Oxtak doivent être signées avec la **même clé** : Oxtak réserve la permission `WARM_GROK` aux applis de la même clé. La clé d’équipe se range dans `WatchAI\cles\debug.keystore`, **jamais dans git** (le `.gitignore` l’exclut). `app/build.gradle.kts` l’utilise si elle est présente, sinon la clé de test habituelle du PC.
+Toutes les applis du dépôt (watchface, Oxtak, `grok-native`, `oxtak-keyboard`) sont signées avec la **même clé d’équipe** : Oxtak réserve la permission `WARM_GROK` aux applis de la même clé, et une mise à jour doit garder la clé de l’appli installée. La clé se range dans `WatchAI\cles\debug.keystore`, **jamais dans git** (le `.gitignore` l’exclut). Chaque `build.gradle.kts` l’utilise si elle est présente, sinon la clé de test habituelle du PC.
+
+Compiler Oxtak (sans `local.properties`, on indique le SDK par variable d’environnement), puis l’installer comme une appli ordinaire :
+
+```powershell
+$env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+.\watchface\gradlew.bat -p grok-native/official-bridge-poc assembleDebug
+& $watchAdb -s 0123456789 install -r .\grok-native\official-bridge-poc\build\outputs\apk\debug\OxtakGrokProbe-debug.apk
+```
 
 ## Compilation et installation
 

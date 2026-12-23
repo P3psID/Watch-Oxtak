@@ -35,6 +35,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var rowsBeforeEditing = emptyList<BotMessageRow>()
     private var replyReceipt: ReplyReceipt? = null
     private var stagedDictation: String? = null
+    /** Set by openFromWatchface: Grok Bot's field still has to be emptied (see clearLeftover). */
+    private var clearLeftoverDraft = false
     private var voiceEndedRequested = false
     private var voiceStartRequested = false
     private var triedDismissRecording = false
@@ -197,6 +199,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val intent = packageManager.getLaunchIntentForPackage(GROK)
             ?.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION) ?: return false
         if (!prepare()) return false
+        // Each visit from the watch starts with an empty composer. An unsent dictation from a previous
+        // visit stayed in Grok Bot's own field, and every later send then failed with
+        // "Grok Bot already has another draft". Grok Bot's field is emptied once its chat is reached.
+        model?.draft = ""
+        stagedDictation = null
+        draftRecovery.edit().remove("draft").remove("native_dictation").apply()
+        clearLeftoverDraft = true
         val cover = windowContent ?: return false
         // Give the opaque cover a frame before bringing the existing Grok task forward.
         cover.postOnAnimation {
@@ -321,6 +330,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 if (nodes.control("close search").press()) {
                     queue()
                 } else if (composer != null || nodes.control("start voice chat", "start dictation") != null) {
+                    clearLeftover(composer)
                     pending = null
                     handler.removeCallbacks(timedOut)
                     attach()
@@ -727,6 +737,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             retryControls()
             return
         }
+        clearLeftover(input) // in case Grok Bot's field was not visible when the chat was reached
         val nativeDraft = input.readDraft()
         if (nodes.control("start dictation", "start recording", "dictate").press()) {
             dictation = BotDictation(state.draft, nativeDraft).apply {
@@ -941,6 +952,12 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         state.changed()
         deadline(14_000)
         retryControls()
+    }
+
+    /** Empties Grok Bot's field once after an opening from the watch (see openFromWatchface). */
+    private fun clearLeftover(input: AccessibilityNodeInfo?) {
+        if (!clearLeftoverDraft || input == null) return
+        if (input.readDraft().isEmpty() || input.setDraft("")) clearLeftoverDraft = false
     }
 
     private fun AccessibilityNodeInfo.readDraft() = if (isShowingHintText) "" else text?.toString().orEmpty()
