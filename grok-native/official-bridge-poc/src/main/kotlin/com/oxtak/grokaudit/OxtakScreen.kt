@@ -190,8 +190,8 @@ internal class OxtakScreen(
             state.draft.isNotEmpty() -> state.draft
             else -> "Ask"
         }
-        // The "Ask" placeholder at half opacity; dictated text stays fully visible.
-        draftText.alpha = if (placeholder) 0.5f else 1f
+        // The "Ask" placeholder at 40 % opacity; dictated text stays fully visible.
+        draftText.alpha = if (placeholder) 0.4f else 1f
         if (draftText.text.toString() != text) {
             draftText.text = if (state.dictating) {
                 android.text.SpannableString(text).apply {
