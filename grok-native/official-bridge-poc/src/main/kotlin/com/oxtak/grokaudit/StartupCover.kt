@@ -14,7 +14,7 @@ internal class StartupCover(context: Context) : FrameLayout(context) {
     }
 
     init {
-        setBackgroundColor(0xff08090b.toInt())
+        setBackgroundColor(Color.BLACK) // pure #000000, like the watchface
         val brand = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
