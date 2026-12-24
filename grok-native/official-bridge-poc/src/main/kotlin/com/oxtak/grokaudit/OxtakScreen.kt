@@ -87,6 +87,9 @@ internal class OxtakScreen(
         contentDescription = "Grok is preparing a reply"
         setPadding(d(25), d(2), 0, d(5))
     }
+    private val logout = icon(Glyph.EXIT, "Log out", surface, glyphSize = 30, click = ::showLogoutConfirmation)
+    private var logoutConfirmation: LogoutConfirmation? = null
+    val showingLogoutConfirmation: Boolean get() = logoutConfirmation != null
     private val refresh: () -> Unit = { render() }
     private var composerLayout: Pair<Boolean, Boolean>? = null
     private var clockBase: Long? = null
@@ -125,6 +128,10 @@ internal class OxtakScreen(
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         }
         body.addView(controls, lp(MATCH_PARENT, d(85)).apply { bottomMargin = d(25) })
+        addView(logout, LayoutParams(d(48), d(48), Gravity.TOP or Gravity.END).apply {
+            topMargin = d(12)
+            marginEnd = d(12)
+        })
 
         render()
     }
@@ -244,6 +251,9 @@ internal class OxtakScreen(
         val voice = state.voice
         val voiceMode = voice != null
         val inChat = state.messages.isNotEmpty() && !state.showHome
+        body.visibility = if (showingLogoutConfirmation) INVISIBLE else VISIBLE
+        logout.visibility = if (!showingLogoutConfirmation && !voiceMode && !inChat && !state.dictating &&
+            !state.sending && !state.savedRecordingPrompt && state.draft.isEmpty()) VISIBLE else GONE
         callStage.visibility = if (voiceMode) VISIBLE else GONE
         controls.visibility = if (voiceMode) VISIBLE else GONE
         homeLogo.visibility = if (!voiceMode && !inChat) VISIBLE else GONE
@@ -305,7 +315,33 @@ internal class OxtakScreen(
 
     private fun perform(action: GrokAction) = actions.perform(action)
 
+    private fun showLogoutConfirmation() {
+        if (logoutConfirmation != null) return
+        val confirmation = LogoutConfirmation(context, actions::logOut, ::dismissLogoutConfirmation)
+        logoutConfirmation = confirmation
+        addView(confirmation, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        render()
+    }
+
+    private fun dismissLogoutConfirmation() {
+        val confirmation = logoutConfirmation ?: return
+        if (!confirmation.canDismiss()) return
+        removeView(confirmation)
+        logoutConfirmation = null
+        render()
+        actions.cancelLogout()
+        logout.requestFocus()
+    }
+
+    fun showLogoutFailure() {
+        logoutConfirmation?.showFailure()
+    }
+
     fun handleBack(): Boolean {
+        if (logoutConfirmation != null) {
+            dismissLogoutConfirmation()
+            return true
+        }
         if (!state.dictating) return false
         actions.cancelDictation()
         return true

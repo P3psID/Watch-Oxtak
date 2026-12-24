@@ -38,7 +38,9 @@ internal fun Context.text(value: String, size: Float, color: Int = ink) = TextVi
     includeFontPadding = false
 }
 
-internal enum class Glyph { PANEL, MIC, MUTED, WAVE, SEND, CLOSE, CHECK, PHONE, CALL, SPEAKER, PLUS, SEARCH, PROFILE, SETTINGS, EDIT }
+internal enum class Glyph {
+    PANEL, MIC, MUTED, WAVE, SEND, CLOSE, CHECK, PHONE, CALL, SPEAKER, PLUS, SEARCH, PROFILE, SETTINGS, EDIT, LOGOUT, EXIT,
+}
 
 internal class Symbol(
     context: Context, var glyph: Glyph, description: String, private val color: Int = ink,
@@ -101,6 +103,27 @@ internal class Symbol(
                 segment(19f, 5f, 5f, 19f)
             }
             Glyph.CHECK -> trace(3.5f, 12.5f, 9f, 18f, 21f, 6f)
+            Glyph.EXIT -> {
+                path.reset()
+                path.moveTo(17f, 6.8f)
+                path.lineTo(17f, 4.7f)
+                path.quadTo(17f, 2.6f, 14.9f, 2.6f)
+                path.lineTo(6.1f, 2.6f)
+                path.quadTo(4f, 2.6f, 4f, 4.7f)
+                path.lineTo(4f, 19.3f)
+                path.quadTo(4f, 21.4f, 6.1f, 21.4f)
+                path.lineTo(14.9f, 21.4f)
+                path.quadTo(17f, 21.4f, 17f, 19.3f)
+                path.lineTo(17f, 17.2f)
+                canvas.drawPath(path, paint)
+                segment(12f, 12f, 21f, 12f)
+                trace(18f, 9f, 21f, 12f, 18f, 15f)
+            }
+            Glyph.LOGOUT -> {
+                trace(7f, 9f, 7f, 4f, 21f, 1f, 21f, 23f, 7f, 20f, 7f, 15f)
+                segment(1.5f, 12f, 15.5f, 12f)
+                trace(12f, 8.5f, 15.5f, 12f, 12f, 15.5f)
+            }
             Glyph.CALL -> {
                 canvas.rotate(90f, 12f, 12f)
                 path.reset()

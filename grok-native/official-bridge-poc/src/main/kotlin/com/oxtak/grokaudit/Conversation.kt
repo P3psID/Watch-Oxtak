@@ -92,6 +92,8 @@ internal enum class GrokAction { ENTER, SEARCH_RESULT, DICTATE, SEND, VOICE, HIS
 
 internal interface ScreenActions {
     fun perform(action: GrokAction)
+    fun logOut(): Boolean
+    fun cancelLogout()
     fun dictate()
     fun discardDraft()
     fun resolveSavedRecording(discard: Boolean)

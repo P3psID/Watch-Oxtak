@@ -66,30 +66,54 @@ internal fun List<AccessibilityNodeInfo>.confirmSubscriptionAccountSwitch(): Acc
 }
 
 internal fun List<AccessibilityNodeInfo>.nativeAccountControl(vararg names: String): AccessibilityNodeInfo? =
-    firstNotNullOfOrNull { node ->
+    nativeAccountControls(names).firstOrNull()
+
+private fun List<AccessibilityNodeInfo>.nativeAccountControls(names: Array<out String>) =
+    asSequence().mapNotNull { node ->
         if (node.labels.none { it in names } || node.isTranscriptContent() ||
             generateSequence(node) { it.parent }.take(20).any {
                 it.className == "android.webkit.WebView" || it.shortId == "commerce-web-view"
-            }) return@firstNotNullOfOrNull null
+            }) return@mapNotNull null
         node.clickableAncestor()
     }
 
-internal fun List<AccessibilityNodeInfo>.signOutControl(): AccessibilityNodeInfo? =
-    nativeAccountControl(
-        "sign out", "log out", "logout", "se déconnecter", "déconnexion", "cerrar sesión", "abmelden",
-        "sair", "disconnetti", "ログアウト", "退出登录", "登出", "로그아웃",
-    )
+private val signOutLabels = arrayOf(
+    "sign out", "log out", "logout", "se déconnecter", "déconnexion", "cerrar sesión", "abmelden",
+    "sair", "disconnetti", "ログアウト", "退出登录", "登出", "로그아웃",
+)
+private val cancelLabels = arrayOf("cancel", "annuler")
 
-internal fun List<AccessibilityNodeInfo>.asksToConfirmSignOut(): Boolean {
-    if (control("cancel", "annuler") == null) return false
-    return any { node ->
-        !node.isEditable && !node.isPassword && !node.isTranscriptContent() &&
-            node.labels.any { label ->
-                val normalized = label.replace(whitespace, " ").trimEnd()
-                normalized in setOf("sign out?", "log out?", "se déconnecter ?", "déconnexion ?") ||
-                    normalized.startsWith("are you sure you want to sign out") ||
-                    normalized.startsWith("are you sure you want to log out") ||
-                    normalized.startsWith("voulez-vous vraiment vous déconnecter")
+internal fun List<AccessibilityNodeInfo>.signOutMenuControl(): AccessibilityNodeInfo? =
+    if (nativeAccountControl(*cancelLabels) == null) nativeAccountControl(*signOutLabels) else null
+
+internal fun List<AccessibilityNodeInfo>.confirmSignOutControl(): AccessibilityNodeInfo? {
+    if (nativeAccountControl(*cancelLabels) == null) return null
+    return firstNotNullOfOrNull { heading ->
+        if (heading.isEditable || heading.isPassword || heading.isTranscriptContent() ||
+            heading.labels.none(::isSignOutPrompt)) return@firstNotNullOfOrNull null
+
+        // Use the nearest container shared by the prompt and Cancel, so a menu behind the dialog
+        // cannot supply the confirmation action.
+        val choices = generateSequence(heading.parent) { it.parent }.take(8)
+            .map { container ->
+                filter { node ->
+                    node.windowId == heading.windowId &&
+                        generateSequence(node) { it.parent }.take(12).any { it == container }
+                }
             }
+            .firstOrNull { it.nativeAccountControl(*cancelLabels) != null }
+            ?: return@firstNotNullOfOrNull null
+        val cancel = choices.nativeAccountControl(*cancelLabels)
+        val buttons = choices.nativeAccountControls(signOutLabels).filter { it != cancel }.distinct().toList()
+        buttons.singleOrNull() ?: buttons.singleOrNull { it.shortId == "button1" }
     }
+}
+
+private fun isSignOutPrompt(label: String): Boolean {
+    val normalized = label.replace(whitespace, " ").trim()
+    return (normalized.endsWith("?") &&
+        normalized.dropLast(1).trimEnd() in setOf("sign out", "log out", "se déconnecter", "déconnexion")) ||
+        normalized.startsWith("are you sure you want to sign out") ||
+        normalized.startsWith("are you sure you want to log out") ||
+        normalized.startsWith("voulez-vous vraiment vous déconnecter")
 }

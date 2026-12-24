@@ -30,6 +30,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var accountRequested = false
     private var signInHandoff: SignInHandoff? = null
     private var accountRecovery: AccountRecovery? = null
+    private var unconfirmedLogout: AccountRecovery? = null
     private var unexpectedScreenSince = 0L
     private var speech: SpeechInput? = null
     private var pending: GrokAction? = null
@@ -86,8 +87,18 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private val accountRecoveryTimeout = Runnable {
         val recovery = accountRecovery ?: return@Runnable
         val nodes = grokNodes(botRoot(), includeTranscript = false)
-        if (nodes.composer() == null && nodes.showsLoginPage()) {
+        val signedOut = if (recovery.userRequested) nodes.confirmsSignOut()
+        else nodes.composer() == null && nodes.showsLoginPage()
+        if (signedOut) {
             showSignedOutAccount(recovery)
+        } else if (recovery.userRequested) {
+            accountRecovery = null
+            unconfirmedLogout = recovery.apply {
+                backAttempts = 0
+                nextBackAt = 0L
+            }
+            handler.removeCallbacks(retryControls)
+            screen?.showLogoutFailure()
         } else if (recovery.subscriptionRequired) {
             showAccount(error = "Subscription required.\nSign-out unconfirmed.")
         } else {
@@ -109,8 +120,14 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val state = model ?: return@Runnable
         if (pending == GrokAction.ENTER) {
             readBot()
-            if (pending == GrokAction.ENTER && !recoverUnexpectedGrokScreen()) {
-                showAccount()
+            if (pending == GrokAction.ENTER) {
+                if (unconfirmedLogout != null) {
+                    resetCommand()
+                    state.notice = "Grok Bot didn’t confirm sign-out."
+                    state.changed()
+                } else if (!recoverUnexpectedGrokScreen()) {
+                    showAccount()
+                }
             }
             return@Runnable
         }
@@ -279,7 +296,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 return
             }
             if (pending == null && replyReceipt == null && followUp == null && state.voice == null &&
-                dictation == null && signInHandoff == null && accountRecovery == null &&
+                dictation == null && signInHandoff == null && accountRecovery == null && unconfirmedLogout == null &&
                 event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE == 0) return
         }
         queue()
@@ -333,6 +350,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 val foreground = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                     ?.root?.packageName?.toString()
                 if (wasGrok && pending == null && (foreground == null || foreground == GROK)) {
+                    if (unconfirmedLogout != null) return
                     if (unexpectedScreenTimedOut()) showAccount(loginNotice = "Grok Bot did not respond.")
                     else retryControls(500)
                     return
@@ -356,18 +374,36 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             nodes.any { node -> node.labels.any { it.startsWith("waiting for browser") } }
         val signedOut = composer == null && (waitingForBrowser || nodes.showsLoginPage())
         val chatAvailable = composer != null || nodes.hasHomeControls()
+        // After a timeout, observe the actual result and allow only navigation back to chat.
+        unconfirmedLogout?.let { recovery ->
+            if (nodes.confirmsSignOut()) {
+                showSignedOutAccount(recovery)
+                return
+            }
+            if (screen?.showingLogoutConfirmation == true) return
+            if (!chatAvailable) {
+                val controls = accountNodes(root, nodes)
+                if (backTowardAccountControls(recovery, controls, cancelDialog = true)) retryControls(900)
+                return
+            }
+            unconfirmedLogout = null
+            if (signedOut) return
+        }
+        if (accountRecovery == null && !signedOut && screen?.showingLogoutConfirmation == true) return
         if (accountRecovery == null && !signedOut && !chatAvailable &&
             nodes.showsGrokSubscriptionScreen()) {
             startAccountRecovery(subscriptionRequired = true)
         }
         accountRecovery?.let { recovery ->
-            if (chatAvailable && recovery.phase == RecoveryPhase.FIND_ACTION && recovery.backAttempts == 0) {
+            if (!recovery.userRequested && chatAvailable &&
+                recovery.phase == RecoveryPhase.FIND_ACTION && recovery.backAttempts == 0) {
                 accountRecovery = null
                 handler.removeCallbacks(accountRecoveryTimeout)
                 pending = GrokAction.ENTER
                 deadline(18_000)
             } else {
-                continueAccountRecovery(recovery, accountNodes(root, nodes), signedOut)
+                val signOutConfirmed = if (recovery.userRequested) nodes.confirmsSignOut() else signedOut
+                continueAccountRecovery(recovery, accountNodes(root, nodes), signOutConfirmed)
                 return
             }
         }
@@ -597,6 +633,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private fun List<AccessibilityNodeInfo>.hasHomeControls(): Boolean =
         control("chat with grok bot", "start voice chat", "start dictation") != null
 
+    private fun List<AccessibilityNodeInfo>.confirmsSignOut(): Boolean =
+        composer() == null && !hasHomeControls() && showsLoginPage()
+
     private fun unexpectedScreenTimedOut(): Boolean {
         val now = SystemClock.uptimeMillis()
         if (unexpectedScreenSince == 0L) unexpectedScreenSince = now
@@ -604,6 +643,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
 
     private fun recoverUnexpectedGrokScreen(): Boolean {
+        if (unconfirmedLogout != null) return false
         val root = botRoot() ?: return false
         val nodes = grokNodes(root, includeTranscript = false)
         if (nodes.size <= 1 || nodes.showsLoginPage() || nodes.composer() != null || nodes.hasHomeControls()) {
@@ -615,17 +655,21 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         return true
     }
 
-    private fun startAccountRecovery(subscriptionRequired: Boolean) {
+    private fun startAccountRecovery(subscriptionRequired: Boolean, userRequested: Boolean = false) {
         val host = windowContent ?: return
         endSignInHandoff()
         resetCommand()
-        speech?.cancel()
-        speech = null
-        screen = null
-        host.visibility = View.VISIBLE
-        showStartupCover(host)
-        (host.getChildAt(0) as StartupCover).showConnecting("Recovering Grok Bot…")
-        accountRecovery = AccountRecovery(subscriptionRequired)
+        if (userRequested) {
+            followUp = null
+        } else {
+            speech?.cancel()
+            speech = null
+            screen = null
+            host.visibility = View.VISIBLE
+            showStartupCover(host)
+            (host.getChildAt(0) as StartupCover).showConnecting("Recovering Grok Bot…")
+        }
+        accountRecovery = AccountRecovery(subscriptionRequired, userRequested)
         unexpectedScreenSince = 0L
         handler.postDelayed(accountRecoveryTimeout, 12_000)
     }
@@ -655,73 +699,83 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
         when (recovery.phase) {
             RecoveryPhase.FIND_ACTION -> when {
-                nodes.confirmSubscriptionAccountSwitch().press() ||
-                    (nodes.asksToConfirmSignOut() && nodes.signOutControl().press()) ->
-                    waitForConfirmedSignOut(recovery)
-                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.confirmSubscriptionAccountSwitch().press() || nodes.confirmSignOutControl().press() ->
+                    waitForSignedOutScreen(recovery)
+                nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
                 nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
                 nodes.openSubscriptionAccountMenu() ||
-                    nodes.nativeAccountControl("account", "my account", "account menu", "profile", "compte", "profil").press() ->
-                    recovery.phase = RecoveryPhase.ACCOUNT_MENU
-                nodes.nativeAccountControl("settings", "paramètres", "ajustes", "einstellungen").press() ->
-                    recovery.phase = RecoveryPhase.SETTINGS
+                    nodes.nativeAccountControl(
+                        "account", "my account", "account menu", "open account menu",
+                        "profile", "open profile", "compte", "profil",
+                    ).press() -> recovery.phase = RecoveryPhase.ACCOUNT_MENU
+                nodes.settingsControl().press() -> recovery.phase = RecoveryPhase.SETTINGS
                 else -> backTowardAccountControls(recovery, nodes)
             }
             RecoveryPhase.ACCOUNT_MENU -> when {
-                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
                 nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
-                nodes.nativeAccountControl("settings", "paramètres", "ajustes", "einstellungen").press() ->
-                    recovery.phase = RecoveryPhase.SETTINGS
+                nodes.settingsControl().press() -> recovery.phase = RecoveryPhase.SETTINGS
             }
             RecoveryPhase.SETTINGS -> when {
-                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
                 nodes.nativeAccountControl("account", "my account", "compte", "mon compte").press() ->
                     recovery.phase = RecoveryPhase.ACCOUNT_DETAILS
             }
             RecoveryPhase.ACCOUNT_DETAILS -> {
-                if (nodes.signOutControl().press()) recovery.phase = RecoveryPhase.SIGNING_OUT
+                if (nodes.signOutMenuControl().press()) recovery.phase = RecoveryPhase.SIGNING_OUT
             }
             RecoveryPhase.SIGNING_OUT -> {
-                if (nodes.asksToConfirmSignOut() && nodes.signOutControl().press()) waitForConfirmedSignOut(recovery)
+                if (nodes.confirmSignOutControl().press()) waitForSignedOutScreen(recovery)
             }
             RecoveryPhase.SWITCHING_ACCOUNT -> {
-                if (nodes.confirmSubscriptionAccountSwitch().press()) waitForConfirmedSignOut(recovery)
+                if (nodes.confirmSubscriptionAccountSwitch().press()) waitForSignedOutScreen(recovery)
             }
-            RecoveryPhase.CONFIRMED -> Unit
+            RecoveryPhase.WAITING_FOR_SIGN_OUT -> Unit
         }
         retryControls(200)
     }
 
-    private fun backTowardAccountControls(recovery: AccountRecovery, nodes: List<AccessibilityNodeInfo>) {
+    private fun List<AccessibilityNodeInfo>.settingsControl() =
+        nativeAccountControl("settings", "open settings", "account settings", "paramètres", "ajustes", "einstellungen")
+
+    private fun backTowardAccountControls(
+        recovery: AccountRecovery,
+        nodes: List<AccessibilityNodeInfo>,
+        cancelDialog: Boolean = false,
+    ): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (recovery.subscriptionRequired || recovery.backAttempts >= 3 || now < recovery.nextBackAt) return
-        if (nodes.nativeAccountControl("back", "go back", "close", "retour", "fermer").press()) {
+        if (recovery.subscriptionRequired || recovery.backAttempts >= 3 || now < recovery.nextBackAt) return false
+        if ((cancelDialog && nodes.nativeAccountControl("cancel", "annuler").press()) ||
+            nodes.nativeAccountControl("back", "go back", "close", "retour", "fermer").press()) {
             recovery.backAttempts++
             recovery.nextBackAt = now + 900
-            return
+            return true
         }
 
+        if (recovery.userRequested) return false
         val foreground = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             ?.root?.packageName?.toString()
-        if (foreground == GROK && !recovery.usedSystemBack) {
-            recovery.usedSystemBack = true
-            if (performGlobalAction(GLOBAL_ACTION_BACK)) {
-                recovery.backAttempts++
-                recovery.nextBackAt = now + 900
-            }
-        }
+        if (foreground != GROK || recovery.usedSystemBack) return false
+        recovery.usedSystemBack = true
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) return false
+        recovery.backAttempts++
+        recovery.nextBackAt = now + 900
+        return true
     }
 
     private fun showSignedOutAccount(recovery: AccountRecovery) {
-        if (recovery.subscriptionRequired) {
-            showAccount(error = "Subscription required.")
-        } else {
-            showAccount(loginNotice = "Grok Bot signed out.")
+        when {
+            recovery.userRequested -> {
+                draftRecovery.edit().remove("draft").remove("native_dictation").apply()
+                showAccount()
+            }
+            recovery.subscriptionRequired -> showAccount(error = "Subscription required.")
+            else -> showAccount(loginNotice = "Grok Bot signed out.")
         }
     }
 
-    private fun waitForConfirmedSignOut(recovery: AccountRecovery) {
-        recovery.phase = RecoveryPhase.CONFIRMED
+    private fun waitForSignedOutScreen(recovery: AccountRecovery) {
+        recovery.phase = RecoveryPhase.WAITING_FOR_SIGN_OUT
         handler.removeCallbacks(accountRecoveryTimeout)
         handler.postDelayed(accountRecoveryTimeout, 12_000)
     }
@@ -736,6 +790,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         endSignInHandoff()
         handler.removeCallbacks(accountRecoveryTimeout)
         accountRecovery = null
+        unconfirmedLogout = null
         unexpectedScreenSince = 0L
         resetCommand()
         handler.removeCallbacks(lostWindow)
@@ -894,10 +949,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
 
     private enum class RecoveryPhase {
-        FIND_ACTION, ACCOUNT_MENU, SETTINGS, ACCOUNT_DETAILS, SIGNING_OUT, SWITCHING_ACCOUNT, CONFIRMED,
+        FIND_ACTION, ACCOUNT_MENU, SETTINGS, ACCOUNT_DETAILS, SIGNING_OUT, SWITCHING_ACCOUNT, WAITING_FOR_SIGN_OUT,
     }
 
-    private class AccountRecovery(val subscriptionRequired: Boolean) {
+    private class AccountRecovery(val subscriptionRequired: Boolean, val userRequested: Boolean) {
         var phase = RecoveryPhase.FIND_ACTION
         var backAttempts = 0
         var nextBackAt = 0L
@@ -922,6 +977,21 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         host.addView(ui, android.widget.FrameLayout.LayoutParams(-1, -1))
         screen = ui
         speech = SpeechInput(this, state, ui::updateLevel)
+    }
+
+    override fun logOut(): Boolean {
+        val state = model ?: return false
+        if (screen?.showingLogoutConfirmation != true || windowContent == null || accountRequested ||
+            signInHandoff != null || accountRecovery != null || pending != null ||
+            state.sending || state.voice != null || state.dictating || watchUnavailable()) return false
+        unconfirmedLogout = null
+        startAccountRecovery(subscriptionRequired = false, userRequested = true)
+        queue(interactive = true)
+        return true
+    }
+
+    override fun cancelLogout() {
+        if (unconfirmedLogout != null) queue(interactive = true)
     }
 
     override fun perform(action: GrokAction) {
@@ -1618,6 +1688,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         handler.removeCallbacks(accountRecoveryTimeout)
         signInHandoff = null
         accountRecovery = null
+        unconfirmedLogout = null
         unexpectedScreenSince = 0L
         accountRequested = false
         speech?.cancel()
