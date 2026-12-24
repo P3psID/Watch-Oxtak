@@ -39,12 +39,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var clearLeftoverDraft = false
     /** After the first reply settles, keeps following the same question for later bubbles (see followReplies). */
     private var followUp: ReplyReceipt? = null
-    /** Set by openFromWatchface: look for replies that arrived while Oxtak was closed (see startCatchUp). */
-    private var catchUpOnEnter = false
-    /** Replies already shown for the question being caught up; null outside a catch-up. */
-    private var catchUpSeen: Set<String>? = null
-    /** The last question sent from Oxtak and the replies shown for it, kept across visits. */
-    private val lastExchange by lazy { getSharedPreferences("last_exchange", MODE_PRIVATE) }
     private var voiceEndedRequested = false
     private var voiceStartRequested = false
     private var triedDismissRecording = false
@@ -214,7 +208,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         stagedDictation = null
         draftRecovery.edit().remove("draft").remove("native_dictation").apply()
         clearLeftoverDraft = true
-        catchUpOnEnter = true
         val cover = windowContent ?: return false
         // Give the opaque cover a frame before bringing the existing Grok task forward.
         cover.postOnAnimation {
@@ -343,10 +336,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                     pending = null
                     handler.removeCallbacks(timedOut)
                     attach()
-                    if (catchUpOnEnter) {
-                        catchUpOnEnter = false
-                        startCatchUp()
-                    }
                 } else {
                     if (!enteredChat) enteredChat = nodes.control("chat with grok bot").press()
                     retryControls(190)
@@ -415,8 +404,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }
         replyReceipt = ReplyReceipt(question, rowsBeforeEditing + visibleBeforeSend, state.messages.takeLast(12))
         followUp = null
-        catchUpSeen = null
-        rememberQuestion(question)
         rowsBeforeEditing = emptyList()
         pending = null
         prompt = null
@@ -445,10 +432,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         val atLiveEnd = jump == null && nodes.any { it.shortId == "virtual-leading-accessory" }
-        receipt.read(nodes.visibleBotRows(), draftCleared, atLiveEnd, now)?.let {
-            state.showReplies(it)
-            rememberReplies(it)
-        }
+        receipt.read(nodes.visibleBotRows(), draftCleared, atLiveEnd, now)?.let { state.showReplies(it) }
         if (receipt.displayed != null && draftCleared && now - receipt.updatedAt >= 1800 &&
             nodes.control("start voice chat", "start dictation") != null) {
             finishReply(state)
@@ -458,14 +442,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     /**
      * After the first reply settled (the user can act again), keeps following the same question: Grok Bot
      * may think, then send another bubble. Stops [FOLLOW_UP_MS] after the last new text, or as soon as the
-     * user sends, calls or leaves. Also used for the catch-up when reopening (see startCatchUp).
+     * user sends, calls or leaves.
      */
     private fun followReplies(nodes: List<AccessibilityNodeInfo>, receipt: ReplyReceipt) {
         val state = model ?: return
         val now = SystemClock.uptimeMillis()
         if (now - receipt.updatedAt > FOLLOW_UP_MS) {
             followUp = null
-            catchUpSeen = null
             return
         }
         val jump = nodes.jumpToLatest()
@@ -474,45 +457,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         val atLiveEnd = jump == null && nodes.any { it.shortId == "virtual-leading-accessory" }
-        val replies = receipt.read(nodes.visibleBotRows(), draftCleared = true, atLiveEnd, now) ?: return
-        val seen = catchUpSeen
-        if (seen != null) {
-            // Reopened from the watch: show the conversation only if Grok Bot said something new since.
-            if (replies.all { it.messageKey() in seen }) return
-            catchUpSeen = null
-            state.showMessages(listOf(Message(receipt.question, fromUser = true)) + replies.map { Message(it, fromUser = false) })
-        } else {
-            state.showReplies(replies)
-        }
-        rememberReplies(replies)
-    }
-
-    /**
-     * Reopened from the watch: if the last question was asked less than [CATCH_UP_WINDOW_MS] ago, look in
-     * Grok Bot for replies that arrived while Oxtak was closed. Nothing new: Oxtak stays on its home screen.
-     */
-    private fun startCatchUp() {
-        val question = lastExchange.getString("question", null) ?: return
-        if (System.currentTimeMillis() - lastExchange.getLong("asked_at", 0L) > CATCH_UP_WINDOW_MS) return
-        catchUpSeen = savedReplies().mapTo(HashSet()) { it.messageKey() }
-        followUp = ReplyReceipt(question, emptyList(), emptyList(), catchUp = true, startedAt = SystemClock.uptimeMillis())
-        queue()
-    }
-
-    private fun rememberQuestion(question: String) {
-        lastExchange.edit().putString("question", question).putLong("asked_at", System.currentTimeMillis())
-            .remove("replies").apply()
-    }
-
-    private fun rememberReplies(replies: List<String>) {
-        lastExchange.edit().putString("replies", org.json.JSONArray(replies).toString()).apply()
-    }
-
-    private fun savedReplies(): List<String> = try {
-        val array = org.json.JSONArray(lastExchange.getString("replies", null) ?: "[]")
-        List(array.length()) { array.getString(it) }
-    } catch (_: org.json.JSONException) {
-        emptyList()
+        receipt.read(nodes.visibleBotRows(), draftCleared = true, atLiveEnd, now)?.let { state.showReplies(it) }
     }
 
     private fun List<AccessibilityNodeInfo>.jumpToLatest() = firstOrNull { node ->
@@ -626,7 +571,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 if (pending != null || state.sending) return
                 // A new message or a call: stop following the previous question.
                 followUp = null
-                catchUpSeen = null
                 if (action == GrokAction.SEND) {
                     val draft = state.draft.trim().takeIf { it.isNotBlank() } ?: return
                     prompt = draft
@@ -1290,8 +1234,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private fun release(removeImmediately: Boolean = false) {
         resetCommand()
         followUp = null
-        catchUpSeen = null
-        catchUpOnEnter = false
         clearSearch()
         handler.removeCallbacks(scan)
         handler.removeCallbacks(lostWindow)
@@ -1343,7 +1285,5 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
         /** How long later bubbles to a question are followed after the last new text. */
         private const val FOLLOW_UP_MS = 90_000L
-        /** Catch-up on reopening only for a question asked less than this long ago. */
-        private const val CATCH_UP_WINDOW_MS = 15 * 60_000L
     }
 }

@@ -36,30 +36,21 @@ internal fun List<AccessibilityNodeInfo>.visibleBotRows(): List<BotMessageRow> {
  * Follows Grok Bot's answer to one question. Grok Bot may answer with SEVERAL bubbles (a first reply,
  * some thinking, then another one): every bot bubble after the question is kept, in order, even when an
  * earlier one has scrolled out of Grok Bot's view.
- *
- * [catchUp]: built when Oxtak reopens for a question asked earlier; the question may be out of view, so
- * the bot bubbles at the live end are taken as its replies.
  */
-internal class ReplyReceipt(
-    val question: String,
-    beforeSend: List<BotMessageRow>,
-    recentMessages: List<Message>,
-    catchUp: Boolean = false,
-    startedAt: Long = 0L,
-) {
+internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, recentMessages: List<Message>) {
     private val prompt = question.messageKey()
     private val olderRows = beforeSend.mapTo(HashSet()) { it.host }
     private val olderReplies = (beforeSend.map { it.message } + recentMessages)
         .filterNot { it.fromUser }.mapTo(HashSet()) { it.text.messageKey() }
-    private var accepted = catchUp
-    private var sawUnansweredPrompt = catchUp
+    private var accepted = false
+    private var sawUnansweredPrompt = false
     /** Every reply bubble to this question, in order: Grok Bot's row -> the longest text read from it. */
     private val replies = LinkedHashMap<AccessibilityNodeInfo, String>()
     private var latestJumps = 0
     private var lastJumpAt = 0L
     var displayed: List<String>? = null
         private set
-    var updatedAt = startedAt
+    var updatedAt = 0L
         private set
 
     fun followLatest(now: Long, jump: () -> Boolean): Boolean {
@@ -129,7 +120,7 @@ internal class ReplyReceipt(
 private val messageWhitespace = Regex("[\\p{Z}\\s]+")
 private val controlDescriptions = setOf("dismiss message", "copy message", "read aloud", "share message")
 
-internal fun String.messageKey(): String =
+private fun String.messageKey(): String =
     java.text.Normalizer.normalize(this, java.text.Normalizer.Form.NFC)
         .replace('’', '\'').replace("\u00ad", "")
         .replace(messageWhitespace, " ").trim()
