@@ -21,11 +21,11 @@ internal fun wifiAddress(context: android.content.Context): Inet4Address? {
         .firstOrNull { it.isSiteLocalAddress }
 }
 
-internal fun qrImage(value: String): Bitmap {
-    val size = 240
+internal fun qrImage(value: String, size: Int): Bitmap {
     val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size)
-    val pixels = IntArray(size * size) { index ->
-        if (matrix[index % size, index / size]) Color.BLACK else Color.WHITE
+    val width = matrix.width
+    val pixels = IntArray(width * width) { index ->
+        if (matrix[index % width, index / width]) Color.BLACK else Color.WHITE
     }
-    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    return Bitmap.createBitmap(pixels, width, width, Bitmap.Config.ARGB_8888)
 }

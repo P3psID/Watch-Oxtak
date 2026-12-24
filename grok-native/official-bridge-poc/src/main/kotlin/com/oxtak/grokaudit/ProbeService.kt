@@ -8,11 +8,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.SpeechRecognizer
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -25,9 +27,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var model: Conversation? = null
     private var windowContent: android.widget.FrameLayout? = null
     private var screen: OxtakScreen? = null
-    private var accountScreen: AccountScreen? = null
-    // False while waiting to leave Grok, true after the official browser takes over.
-    private var signInDeparture: Boolean? = null
+    private var accountRequested = false
+    private var signInHandoff: SignInHandoff? = null
+    private var accountRecovery: AccountRecovery? = null
+    private var unexpectedScreenSince = 0L
     private var speech: SpeechInput? = null
     private var pending: GrokAction? = null
     private var prompt: String? = null
@@ -64,13 +67,36 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
     private val retryControls = Runnable { queue() }
     private val signInTimeout = Runnable {
-        if (signInDeparture == false) {
-            endSignInHandoff()
-            accountScreen?.showSignInError("Grok Bot didn’t open sign-in. Try again.")
+        updateSignInWindow()
+        val phase = signInHandoff?.phase
+        if ((phase == SignInPhase.PREPARING || phase == SignInPhase.RETURNING) &&
+            recoverUnexpectedGrokScreen()) return@Runnable
+        when (phase) {
+            SignInPhase.PREPARING -> showAccount(loginNotice = "Grok Bot isn’t ready to log in.")
+            SignInPhase.OPENING_BROWSER -> showAccount(loginNotice = "The browser didn’t open.")
+            SignInPhase.RESUMING -> showAccount(loginNotice = "Couldn’t return to Grok Bot.")
+            SignInPhase.RETURNING -> if (signInHandoff?.browserCompleted == true) {
+                showAccount(loginNotice = "Grok Bot hasn’t confirmed login.")
+            } else {
+                showAccount(AccountActivity.INCOMPLETE_LOGIN)
+            }
+            else -> Unit
+        }
+    }
+    private val accountRecoveryTimeout = Runnable {
+        val recovery = accountRecovery ?: return@Runnable
+        val nodes = grokNodes(botRoot(), includeTranscript = false)
+        if (nodes.composer() == null && nodes.showsLoginPage()) {
+            showSignedOutAccount(recovery)
+        } else if (recovery.subscriptionRequired) {
+            showAccount(error = "Subscription required.\nSign-out unconfirmed.")
+        } else {
+            showAccount(loginNotice = "Grok Bot didn’t confirm sign-out.")
         }
     }
     private val lostWindow = Runnable {
-        if (watchUnavailable() || botRoot() != null) return@Runnable
+        if (accountRequested || signInHandoff != null || accountRecovery != null ||
+            watchUnavailable() || botRoot() != null) return@Runnable
         val foreground = windows.firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
         }?.root?.packageName?.toString()
@@ -81,6 +107,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
     private val timedOut = Runnable {
         val state = model ?: return@Runnable
+        if (pending == GrokAction.ENTER) {
+            readBot()
+            if (pending == GrokAction.ENTER && !recoverUnexpectedGrokScreen()) {
+                showAccount()
+            }
+            return@Runnable
+        }
         if (pending == GrokAction.SEARCH) {
             state.searchNotice = "Search is unavailable right now."
             state.changed()
@@ -122,7 +155,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val message = when {
             receipt != null && nodes.liveUpdatesPaused() -> "Grok Bot lost its live connection. Check the watch’s network."
             receipt != null -> "Grok Bot hasn’t exposed a reply yet."
-            pending == GrokAction.ENTER -> "Couldn’t open the chat. Try the microphone or call again."
             else -> "This Grok Bot control is unavailable."
         }
         resetCommand()
@@ -140,7 +172,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_SCREEN_OFF || windowContent == null) return
+            if (intent.action != Intent.ACTION_SCREEN_OFF || windowContent == null ||
+                accountRequested || signInHandoff != null || accountRecovery != null ||
+                pending == GrokAction.ENTER) return
             val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             val homePackage = packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
                 ?.activityInfo?.packageName
@@ -168,10 +202,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
 
     fun prepare(): Boolean {
-        if (windowContent != null) {
-            if (signInDeparture != null) signInDeparture = true
-            return true
-        }
+        if (accountRequested || signInHandoff != null || accountRecovery != null) return false
+        if (windowContent != null) return true
         release()
         model = Conversation().apply { draft = draftRecovery.getString("draft", "").orEmpty() }
         stagedDictation = draftRecovery.getString("native_dictation", null)
@@ -232,10 +264,22 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val state = model ?: return
+        if (signInHandoff != null) {
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateSignInWindow()
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+                    updateSignInWindow(event.packageName?.toString())
+            }
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            if (event.packageName?.toString() != GROK) return
+            val changedApp = event.packageName?.toString()
+            if (changedApp != GROK) {
+                val handoff = signInHandoff
+                if (handoff?.phase == SignInPhase.BROWSING && changedApp in handoff.browsers) queue()
+                return
+            }
             if (pending == null && replyReceipt == null && followUp == null && state.voice == null &&
-                dictation == null && accountScreen == null &&
+                dictation == null && signInHandoff == null && accountRecovery == null &&
                 event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE == 0) return
         }
         queue()
@@ -272,48 +316,88 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun readBot() {
         val state = model ?: return
+        if (accountRequested) return
+        updateSignInWindow()
+        val handoff = signInHandoff
+        if (handoff?.phase == SignInPhase.BROWSING) {
+            checkBrowserCompletion(handoff)
+            return
+        }
         val root = botRoot()
         if (root == null) {
-            if (signInDeparture != null) {
+            if (!watchUnavailable()) {
+                if (handoff != null || accountRecovery != null) {
+                    retryControls(150)
+                    return
+                }
                 val foreground = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                     ?.root?.packageName?.toString()
-                if (foreground != null && foreground != GROK && foreground != packageName &&
-                    foreground != "com.android.systemui" && !foreground.endsWith(".permissioncontroller")) {
-                    signInDeparture = true
-                    handler.removeCallbacks(signInTimeout)
+                if (wasGrok && pending == null && (foreground == null || foreground == GROK)) {
+                    if (unexpectedScreenTimedOut()) showAccount(loginNotice = "Grok Bot did not respond.")
+                    else retryControls(500)
+                    return
                 }
-                return
-            }
-            if (!watchUnavailable()) {
                 expireVoiceControl(state)
                 if (wasGrok && !handler.hasCallbacks(lostWindow)) handler.postDelayed(lostWindow, 900)
                 if (pending != null || replyReceipt != null || voiceControl != null || dictation?.keep != null) {
                     retryControls(170)
                 }
             }
+            unexpectedScreenSince = 0L
             return
         }
         handler.removeCallbacks(lostWindow)
         wasGrok = true
-        if (signInDeparture == false) return
         val needsTranscript = replyReceipt != null || followUp != null || state.voice != null ||
             pending == GrokAction.SEND || pending == GrokAction.SEARCH_RESULT
         val nodes = grokNodes(root, includeTranscript = needsTranscript)
         val composer = nodes.composer()
-        if (composer == null && (nodes.any { it.shortId == "signed-out-cover-title" } ||
-                nodes.signInControl() != null)) {
-            endSignInHandoff()
-            showAccount()
+        val waitingForBrowser = handoff != null &&
+            nodes.any { node -> node.labels.any { it.startsWith("waiting for browser") } }
+        val signedOut = composer == null && (waitingForBrowser || nodes.showsLoginPage())
+        val chatAvailable = composer != null || nodes.hasHomeControls()
+        if (accountRecovery == null && !signedOut && !chatAvailable &&
+            nodes.showsGrokSubscriptionScreen()) {
+            startAccountRecovery(subscriptionRequired = true)
+        }
+        accountRecovery?.let { recovery ->
+            if (chatAvailable && recovery.phase == RecoveryPhase.FIND_ACTION && recovery.backAttempts == 0) {
+                accountRecovery = null
+                handler.removeCallbacks(accountRecoveryTimeout)
+                pending = GrokAction.ENTER
+                deadline(18_000)
+            } else {
+                continueAccountRecovery(recovery, accountNodes(root, nodes), signedOut)
+                return
+            }
+        }
+        val unexpectedIdleScreen = !signedOut && !chatAvailable && nodes.size > 1 &&
+            handoff == null && pending == null && replyReceipt == null && dictation == null &&
+            state.voice == null && voiceControl == null
+        if (unexpectedIdleScreen) {
+            if (unexpectedScreenTimedOut()) {
+                if (!recoverUnexpectedGrokScreen()) retryControls(500)
+            } else {
+                retryControls(500)
+            }
             return
         }
-        if (accountScreen != null) {
-            val chatControl = nodes.control("chat with grok bot", "start voice chat", "start dictation")
-            if (composer == null && chatControl == null) return
+        unexpectedScreenSince = 0L
+        if (handoff != null) {
+            if (signedOut || !chatAvailable) {
+                continueSignIn(handoff, nodes, signedOut, waitingForBrowser)
+                return
+            }
+            if (handoff.phase != SignInPhase.PREPARING) {
+                showAccount(loginSucceeded = true)
+                return
+            }
             endSignInHandoff()
-            accountScreen = null
-            showStartupCover(windowContent ?: return)
             pending = GrokAction.ENTER
             deadline(18_000)
+        } else if (signedOut) {
+            showAccount()
+            return
         }
         if (pending == null && replyReceipt == null && followUp == null && state.voice == null && dictation == null) return
         if (handleSavedRecording(nodes, state)) return
@@ -479,66 +563,358 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun showStartupCover(host: android.widget.FrameLayout) {
         host.removeAllViews()
-        host.addView(StartupCover(this), android.widget.FrameLayout.LayoutParams(-1, -1))
+        val cover = StartupCover(this).apply { isClickable = true }
+        host.addView(cover, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun List<AccessibilityNodeInfo>.signInControl() =
-        control("sign in", "log in", "se connecter", "sign in to grok bot",
+        firstNotNullOfOrNull { node ->
+            val id = node.shortId
+            if (id?.startsWith("signed-out-cover-") == true &&
+                (id.contains("sign-in") || id.contains("log-in") || id.contains("login"))) {
+                node.clickableAncestor()
+            } else null
+        } ?: nativeAccountControl("sign in", "log in", "se connecter", "sign in to grok bot",
             "sign in or sign up", "sign in or create an account", "log in or sign up",
-            "se connecter ou s’inscrire", "se connecter ou s'inscrire")
+            "se connecter ou s’inscrire", "se connecter ou s'inscrire", "iniciar sesión", "anmelden",
+            "entrar", "accedi", "ログイン", "登录", "登入", "로그인") ?: loginCoverAction()
 
-    private fun showAccount() {
-        if (accountScreen != null) return
-        val host = windowContent ?: return
-        resetCommand()
-        handler.removeCallbacks(retryControls)
-        speech?.cancel()
-        speech = null
-        dictation = null
-        voiceControl = null
-        deferredAction = null
-        voiceStartRequested = false
-        voiceEndedRequested = false
-        voiceAnchor = null
-        enteredChat = false
-        if (screen != null) model = Conversation()
-        screen = null
-        val account = AccountScreen(this, ::openOfficialSignIn)
-        accountScreen = account
-        host.removeAllViews()
-        host.addView(account, android.widget.FrameLayout.LayoutParams(-1, -1))
+    private fun List<AccessibilityNodeInfo>.hasLoginCover(): Boolean =
+        any { it.shortId?.startsWith("signed-out-cover-") == true }
+
+    private fun List<AccessibilityNodeInfo>.loginCoverAction(): AccessibilityNodeInfo? {
+        if (!hasLoginCover()) return null
+        return asSequence().filter { node ->
+            if (!node.isEnabled || !node.isClickable) return@filter false
+            val ids = generateSequence(node) { it.parent }.take(10).mapNotNull { it.shortId }.toSet()
+            "blocking-action-band-row" in ids && "grok-bot-terms-notice" !in ids
+        }.distinct().singleOrNull()
     }
 
-    private fun openOfficialSignIn() {
-        if (signInDeparture != null) return
+    private fun List<AccessibilityNodeInfo>.showsLoginPage(): Boolean =
+        hasLoginCover() || signInControl() != null
+
+    private fun List<AccessibilityNodeInfo>.hasHomeControls(): Boolean =
+        control("chat with grok bot", "start voice chat", "start dictation") != null
+
+    private fun unexpectedScreenTimedOut(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (unexpectedScreenSince == 0L) unexpectedScreenSince = now
+        return now - unexpectedScreenSince >= 5_000
+    }
+
+    private fun recoverUnexpectedGrokScreen(): Boolean {
+        val root = botRoot() ?: return false
+        val nodes = grokNodes(root, includeTranscript = false)
+        if (nodes.size <= 1 || nodes.showsLoginPage() || nodes.composer() != null || nodes.hasHomeControls()) {
+            return false
+        }
+        startAccountRecovery(nodes.showsGrokSubscriptionScreen())
+        val recovery = accountRecovery ?: return false
+        continueAccountRecovery(recovery, accountNodes(root, nodes), signedOut = false)
+        return true
+    }
+
+    private fun startAccountRecovery(subscriptionRequired: Boolean) {
         val host = windowContent ?: return
-        val control = grokNodes(botRoot(), includeTranscript = false).signInControl()
-        if (control == null) {
-            accountScreen?.showSignInError("Grok Bot sign-in is unavailable. Try again.")
-            queue(interactive = true)
+        endSignInHandoff()
+        resetCommand()
+        speech?.cancel()
+        speech = null
+        screen = null
+        host.visibility = View.VISIBLE
+        showStartupCover(host)
+        (host.getChildAt(0) as StartupCover).showConnecting("Recovering Grok Bot…")
+        accountRecovery = AccountRecovery(subscriptionRequired)
+        unexpectedScreenSince = 0L
+        handler.postDelayed(accountRecoveryTimeout, 12_000)
+    }
+
+    private fun accountNodes(
+        root: AccessibilityNodeInfo,
+        baseNodes: List<AccessibilityNodeInfo>,
+    ): List<AccessibilityNodeInfo> {
+        // The account menu may appear in a separate native window above the paywall.
+        val menuNodes = windows.asSequence()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != root.windowId }
+            .mapNotNull { it.root }
+            .flatMap { grokNodes(it, includeTranscript = false).asSequence() }
+            .toList()
+        return menuNodes + baseNodes
+    }
+
+    private fun continueAccountRecovery(
+        recovery: AccountRecovery,
+        nodes: List<AccessibilityNodeInfo>,
+        signedOut: Boolean,
+    ) {
+        if (signedOut) {
+            showSignedOutAccount(recovery)
             return
         }
 
-        signInDeparture = false
-        host.visibility = android.view.View.INVISIBLE
-        if (control.press()) {
-            handler.postDelayed(signInTimeout, 5_000)
-            queue(interactive = true)
-        } else {
-            endSignInHandoff()
-            accountScreen?.showSignInError("Couldn’t open Grok Bot sign-in. Try again.")
+        when (recovery.phase) {
+            RecoveryPhase.FIND_ACTION -> when {
+                nodes.confirmSubscriptionAccountSwitch().press() ||
+                    (nodes.asksToConfirmSignOut() && nodes.signOutControl().press()) ->
+                    waitForConfirmedSignOut(recovery)
+                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
+                nodes.openSubscriptionAccountMenu() ||
+                    nodes.nativeAccountControl("account", "my account", "account menu", "profile", "compte", "profil").press() ->
+                    recovery.phase = RecoveryPhase.ACCOUNT_MENU
+                nodes.nativeAccountControl("settings", "paramètres", "ajustes", "einstellungen").press() ->
+                    recovery.phase = RecoveryPhase.SETTINGS
+                else -> backTowardAccountControls(recovery, nodes)
+            }
+            RecoveryPhase.ACCOUNT_MENU -> when {
+                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
+                nodes.nativeAccountControl("settings", "paramètres", "ajustes", "einstellungen").press() ->
+                    recovery.phase = RecoveryPhase.SETTINGS
+            }
+            RecoveryPhase.SETTINGS -> when {
+                nodes.signOutControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
+                nodes.nativeAccountControl("account", "my account", "compte", "mon compte").press() ->
+                    recovery.phase = RecoveryPhase.ACCOUNT_DETAILS
+            }
+            RecoveryPhase.ACCOUNT_DETAILS -> {
+                if (nodes.signOutControl().press()) recovery.phase = RecoveryPhase.SIGNING_OUT
+            }
+            RecoveryPhase.SIGNING_OUT -> {
+                if (nodes.asksToConfirmSignOut() && nodes.signOutControl().press()) waitForConfirmedSignOut(recovery)
+            }
+            RecoveryPhase.SWITCHING_ACCOUNT -> {
+                if (nodes.confirmSubscriptionAccountSwitch().press()) waitForConfirmedSignOut(recovery)
+            }
+            RecoveryPhase.CONFIRMED -> Unit
+        }
+        retryControls(200)
+    }
+
+    private fun backTowardAccountControls(recovery: AccountRecovery, nodes: List<AccessibilityNodeInfo>) {
+        val now = SystemClock.uptimeMillis()
+        if (recovery.subscriptionRequired || recovery.backAttempts >= 3 || now < recovery.nextBackAt) return
+        if (nodes.nativeAccountControl("back", "go back", "close", "retour", "fermer").press()) {
+            recovery.backAttempts++
+            recovery.nextBackAt = now + 900
+            return
+        }
+
+        val foreground = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.root?.packageName?.toString()
+        if (foreground == GROK && !recovery.usedSystemBack) {
+            recovery.usedSystemBack = true
+            if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+                recovery.backAttempts++
+                recovery.nextBackAt = now + 900
+            }
         }
     }
 
-    private fun endSignInHandoff() {
-        if (signInDeparture == null) return
-        signInDeparture = null
+    private fun showSignedOutAccount(recovery: AccountRecovery) {
+        if (recovery.subscriptionRequired) {
+            showAccount(error = "Subscription required.")
+        } else {
+            showAccount(loginNotice = "Grok Bot signed out.")
+        }
+    }
+
+    private fun waitForConfirmedSignOut(recovery: AccountRecovery) {
+        recovery.phase = RecoveryPhase.CONFIRMED
+        handler.removeCallbacks(accountRecoveryTimeout)
+        handler.postDelayed(accountRecoveryTimeout, 12_000)
+    }
+
+    private fun showAccount(
+        error: String? = null,
+        loginSucceeded: Boolean = false,
+        loginNotice: String? = null,
+    ) {
+        if (accountRequested) return
+        val host = windowContent ?: return
+        endSignInHandoff()
+        handler.removeCallbacks(accountRecoveryTimeout)
+        accountRecovery = null
+        unexpectedScreenSince = 0L
+        resetCommand()
+        handler.removeCallbacks(lostWindow)
+        handler.removeCallbacks(retryControls)
+        speech?.cancel()
+        speech = null
+        screen = null
+        host.visibility = View.VISIBLE
+        showStartupCover(host)
+        // Release the cover only after the real Oxtak window has drawn.
+        accountRequested = true
+        if (!openGrok(AccountActivity.intent(this, error, loginSucceeded, loginNotice))) {
+            (host.getChildAt(0) as StartupCover)
+                .showFailure("Couldn’t open your Oxtak account.", "Try again") {
+                    accountRequested = false
+                    showAccount(error, loginSucceeded, loginNotice)
+                }
+        }
+    }
+
+    fun accountVisible(): Boolean {
+        val returnedFromBrowser = !accountRequested && signInHandoff?.phase == SignInPhase.BROWSING
+        if (accountRequested || returnedFromBrowser) release(removeImmediately = true)
+        return returnedFromBrowser
+    }
+
+    fun openOfficialSignIn(): String? {
+        if (signInHandoff != null) return null
+        val browse = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val browsers = packageManager.queryIntentActivities(browse, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo.packageName }
+            .filterNot { it == GROK || it == packageName || it == "android" }
+            .toSet()
+        if (browsers.isEmpty()) return "A web browser is required to sign in."
+        val launch = packageManager.getLaunchIntentForPackage(GROK)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION) ?: return "Grok Bot sign-in is unavailable."
+        if (!prepare()) return "Oxtak couldn’t start the login."
+        val cover = windowContent ?: return "Oxtak couldn’t start the login."
+        (cover.getChildAt(0) as? StartupCover)?.showConnecting("Opening login…")
+
+        resetCommand()
+        handler.removeCallbacks(lostWindow)
+        val handoff = SignInHandoff(browsers)
+        signInHandoff = handoff
+        waitForSignIn(25_000)
+        cover.postOnAnimation {
+            cover.postOnAnimation launch@{
+                if (signInHandoff !== handoff) return@launch
+                if (openGrok(launch)) queue(interactive = true)
+                else showAccount("Grok Bot couldn’t start the login.")
+            }
+        }
+        return null
+    }
+
+    private fun checkBrowserCompletion(handoff: SignInHandoff) {
+        if (watchUnavailable()) return
+        val browserRoot = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.root ?: return
+        if (browserRoot.packageName?.toString() !in handoff.browsers) return
+        if (!browserRoot.showsGrokBotLoginCompletion()) {
+            retryControls(1_000)
+            return
+        }
+
+        val launch = packageManager.getLaunchIntentForPackage(GROK)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        val cover = windowContent
+        if (launch == null || cover == null) {
+            showAccount("Oxtak couldn’t return to Grok Bot.")
+            return
+        }
+
+        // The provider asks the user to return to Grok Bot after browser completion.
+        // Keep the Oxtak cover in place while the native app verifies its own session.
+        handoff.browserCompleted = true
+        handoff.phase = SignInPhase.RESUMING
+        cover.visibility = View.VISIBLE
+        (cover.getChildAt(0) as? StartupCover)?.showConnecting("Checking login…")
+        waitForSignIn(12_000)
+        cover.postOnAnimation {
+            cover.postOnAnimation resume@{
+                if (signInHandoff !== handoff || handoff.phase != SignInPhase.RESUMING) return@resume
+                if (openGrok(launch)) queue(interactive = true)
+                else showAccount("Oxtak couldn’t return to Grok Bot.")
+            }
+        }
+    }
+
+    private fun updateSignInWindow(windowChangedTo: String? = null) {
+        val handoff = signInHandoff ?: return
+        if (handoff.phase == SignInPhase.PREPARING) return
+        val foreground = windows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+        }?.root?.packageName?.toString() ?: windowChangedTo
+
+        val returning = handoff.phase == SignInPhase.BROWSING || handoff.phase == SignInPhase.RESUMING
+        if (returning && foreground == GROK) {
+            windowContent?.visibility = View.VISIBLE
+            handoff.phase = SignInPhase.RETURNING
+            handoff.checkSignedOutAt = SystemClock.uptimeMillis() + 2_000
+            (windowContent?.getChildAt(0) as? StartupCover)?.showConnecting("Checking login…")
+            waitForSignIn(if (handoff.browserCompleted) 30_000 else 20_000)
+            queue(interactive = true)
+        } else if (foreground in handoff.browsers && handoff.phase != SignInPhase.RESUMING) {
+            handoff.phase = SignInPhase.BROWSING
+            handler.removeCallbacks(signInTimeout)
+            windowContent?.visibility = View.INVISIBLE
+        }
+    }
+
+    private fun continueSignIn(
+        handoff: SignInHandoff,
+        nodes: List<AccessibilityNodeInfo>,
+        signedOut: Boolean,
+        waitingForBrowser: Boolean,
+    ) {
+        when (handoff.phase) {
+            SignInPhase.PREPARING -> {
+                // The native launch keeps the official OAuth callback tied to Grok Bot.
+                if (waitingForBrowser) {
+                    if (!handoff.resetPreviousRequest) {
+                        handoff.resetPreviousRequest = nodes.control("cancel").press()
+                    }
+                } else if (nodes.signInControl().press()) {
+                    handoff.phase = SignInPhase.OPENING_BROWSER
+                    // The native request and browser launch can take a separate network round trip.
+                    waitForSignIn(45_000)
+                    queue(interactive = true)
+                    return
+                }
+            }
+            SignInPhase.RETURNING -> {
+                if (signedOut && !waitingForBrowser && !handoff.browserCompleted &&
+                    SystemClock.uptimeMillis() >= handoff.checkSignedOutAt) {
+                    showAccount(AccountActivity.INCOMPLETE_LOGIN)
+                    return
+                }
+            }
+            SignInPhase.OPENING_BROWSER, SignInPhase.BROWSING, SignInPhase.RESUMING -> return
+        }
+        retryControls(150)
+    }
+
+    private fun waitForSignIn(delayMillis: Long) {
         handler.removeCallbacks(signInTimeout)
-        windowContent?.visibility = android.view.View.VISIBLE
+        handler.postDelayed(signInTimeout, delayMillis)
+    }
+
+    private fun endSignInHandoff() {
+        if (signInHandoff == null) return
+        signInHandoff = null
+        handler.removeCallbacks(signInTimeout)
+        windowContent?.visibility = View.VISIBLE
+    }
+
+    private enum class RecoveryPhase {
+        FIND_ACTION, ACCOUNT_MENU, SETTINGS, ACCOUNT_DETAILS, SIGNING_OUT, SWITCHING_ACCOUNT, CONFIRMED,
+    }
+
+    private class AccountRecovery(val subscriptionRequired: Boolean) {
+        var phase = RecoveryPhase.FIND_ACTION
+        var backAttempts = 0
+        var nextBackAt = 0L
+        var usedSystemBack = false
+    }
+
+    private enum class SignInPhase { PREPARING, OPENING_BROWSER, BROWSING, RESUMING, RETURNING }
+
+    private class SignInHandoff(val browsers: Set<String>) {
+        var phase = SignInPhase.PREPARING
+        var resetPreviousRequest = false
+        var browserCompleted = false
+        var checkSignedOutAt = 0L
     }
 
     private fun attach() {
-        if (screen != null || accountScreen != null) return
+        if (screen != null || accountRequested) return
         val state = model ?: return
         val host = windowContent ?: return
         val ui = OxtakScreen(this, state, this)
@@ -1239,8 +1615,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         handler.removeCallbacks(lostWindow)
         handler.removeCallbacks(retryControls)
         handler.removeCallbacks(signInTimeout)
-        signInDeparture = null
-        accountScreen = null
+        handler.removeCallbacks(accountRecoveryTimeout)
+        signInHandoff = null
+        accountRecovery = null
+        unexpectedScreenSince = 0L
+        accountRequested = false
         speech?.cancel()
         speech = null
         windowContent?.let { content ->

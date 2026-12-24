@@ -140,15 +140,17 @@ internal class ProbeActivity : Activity() {
         }
         opening = true
         window.decorView.postOnAnimation {
-            if (isFinishing || isDestroyed) {
-                service.launchFailed()
-            } else if (openGrok(intent)) {
-                launched = true
-                if (fromWatchface) finish()
-            } else {
-                opening = false
-                service.launchFailed()
-                showSetup("Couldn’t open the official Grok Bot app.")
+            window.decorView.postOnAnimation {
+                if (isFinishing || isDestroyed) {
+                    service.launchFailed()
+                } else if (openGrok(intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))) {
+                    launched = true
+                    if (fromWatchface) finish()
+                } else {
+                    opening = false
+                    service.launchFailed()
+                    showSetup("Couldn’t open the official Grok Bot app.")
+                }
             }
         }
     }

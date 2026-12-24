@@ -24,13 +24,13 @@ class OxtakInputMethod : InputMethodService() {
     private lateinit var remoteChoice: Button
     private lateinit var manualOnly: TextView
     private lateinit var qr: ImageView
-    private lateinit var pairingDetails: TextView
     private lateinit var hint: TextView
     private lateinit var insert: Button
     private var mode = Mode.CHOICE
     private var showing = false
     private var remoteEligible = false
-    private var displayedQr: String? = null
+    private var pairingLink: String? = null
+    private var displayedQr: Pair<String, Int>? = null
     private val update: () -> Unit = { refresh() }
 
     override fun onCreate() {
@@ -87,7 +87,7 @@ class OxtakInputMethod : InputMethodService() {
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
-        remoteEligible = RemoteField.forEditor(info) != null
+        remoteEligible = RelayKeyboardSession.supports(RemoteField.forEditor(info))
         if (!restarting || mode == Mode.REMOTE) showChoices()
         refresh()
     }
@@ -114,9 +114,9 @@ class OxtakInputMethod : InputMethodService() {
         qr = ImageView(this).apply {
             contentDescription = getString(R.string.keyboard_qr)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refreshQr() }
         }
-        pairingDetails = caption(R.string.ime_scan_code)
-        hint = caption(R.string.ime_waiting).apply {
+        hint = caption(R.string.ime_scan_relay).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         insert = button(R.string.ime_insert) {
@@ -132,19 +132,43 @@ class OxtakInputMethod : InputMethodService() {
                 }
             }
         }
-        return column().apply {
-            addView(LinearLayout(this@OxtakInputMethod).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(qr, LinearLayout.LayoutParams(dp(106), dp(106)))
-                addView(column().apply {
-                    addView(pairingDetails, MATCH_PARENT, WRAP_CONTENT)
-                    addView(hint, MATCH_PARENT, WRAP_CONTENT)
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            }, MATCH_PARENT, WRAP_CONTENT)
+        return RemotePanel(qr).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(qr, LinearLayout.LayoutParams(0, 0))
+            addView(hint, MATCH_PARENT, WRAP_CONTENT)
             addView(LinearLayout(this@OxtakInputMethod).apply {
                 addView(insert, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
                 addView(button(android.R.string.cancel, ::showChoices), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             }, MATCH_PARENT, WRAP_CONTENT)
+        }
+    }
+
+    private class RemotePanel(private val qr: ImageView) : LinearLayout(qr.context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val qrParams = qr.layoutParams
+            qrParams.width = 0
+            qrParams.height = 0
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            if (qr.visibility == GONE) return
+
+            val configuration = resources.configuration
+            val availableHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                context.dp(configuration.screenHeightDp)
+            } else {
+                MeasureSpec.getSize(heightMeasureSpec)
+            }
+            val usableWidth = measuredWidth - paddingLeft - paddingRight
+            val widthLimit = if (configuration.isScreenRound) {
+                (usableWidth / kotlin.math.sqrt(2.0)).toInt()
+            } else {
+                usableWidth
+            }
+            // Measure the controls first and give the remaining space to the square QR code.
+            val size = minOf(widthLimit, availableHeight - measuredHeight).coerceAtLeast(0)
+            qrParams.width = size
+            qrParams.height = size
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
 
@@ -164,30 +188,31 @@ class OxtakInputMethod : InputMethodService() {
         choices.visibility = if (mode == Mode.CHOICE) View.VISIBLE else View.GONE
         remote.visibility = if (mode == Mode.REMOTE) View.VISIBLE else View.GONE
         manual.visibility = if (mode == Mode.MANUAL) View.VISIBLE else View.GONE
+        remoteChoice.visibility = if (remoteEligible) View.VISIBLE else View.GONE
         remoteChoice.isEnabled = showing && remoteEligible
         manualOnly.visibility = if (remoteEligible) View.GONE else View.VISIBLE
         if (mode != Mode.REMOTE) {
-            if (displayedQr != null) {
-                displayedQr = null
-                qr.setImageDrawable(null)
-            }
+            pairingLink = null
+            refreshQr()
             return
         }
 
         val state = LoginKeyboardSession
-        val local = state.pairing
-        val link = local?.let { (url, code) -> "$url#$code" }
-        if (displayedQr != link) {
-            displayedQr = link
-            qr.setImageBitmap(link?.let(::qrImage))
-            pairingDetails.text = local?.let { (url, code) -> getString(R.string.keyboard_address, url, code) }
-        }
-        qr.visibility = if (link == null) View.GONE else View.VISIBLE
-        pairingDetails.visibility = qr.visibility
-        hint.setText(state.status)
+        pairingLink = state.pairing?.let { (url, code) -> "$url#$code" }
+        qr.visibility = if (pairingLink == null) View.GONE else View.VISIBLE
+        refreshQr()
+        hint.setText(if (state.status == R.string.ime_waiting_relay) R.string.ime_scan_relay else state.status)
         insert.setText(if (state.running) R.string.ime_insert else R.string.ime_restart)
         insert.isEnabled = showing && remoteEligible && (!state.running ||
             (state.pendingText != null && state.allows(currentInputEditorInfo)))
+    }
+
+    private fun refreshQr() {
+        val size = qr.width
+        val image = pairingLink?.takeIf { size > 0 }?.let { it to size }
+        if (image == displayedQr) return
+        displayedQr = image
+        qr.setImageBitmap(image?.let { (link, width) -> qrImage(link, width) })
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

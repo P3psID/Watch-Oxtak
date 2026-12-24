@@ -31,8 +31,8 @@ internal class StartupCover(context: Context) : FrameLayout(context) {
         })
     }
 
-    fun showConnecting() {
-        status.text = "Connecting to Grok Bot…"
+    fun showConnecting(message: String = "Connecting to Grok Bot…") {
+        status.text = message
         status.setTextColor(dim)
         status.setOnClickListener(null)
         status.isClickable = false
