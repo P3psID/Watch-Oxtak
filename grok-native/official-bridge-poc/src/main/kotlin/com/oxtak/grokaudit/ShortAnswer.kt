@@ -5,6 +5,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.util.ArrayDeque
 import java.util.Locale
 
+/**
+ * One bubble of Grok Bot's transcript. [message] carries Grok Bot's own summary of the bubble (used to
+ * recognise the question); the reply's full lines are read from [host] when needed (see ReplyText).
+ */
 internal data class BotMessageRow(val host: AccessibilityNodeInfo, val message: Message)
 
 internal fun List<AccessibilityNodeInfo>.visibleBotMessages(): List<Message> =
@@ -44,8 +48,8 @@ internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, r
         .filterNot { it.fromUser }.mapTo(HashSet()) { it.text.messageKey() }
     private var accepted = false
     private var sawUnansweredPrompt = false
-    /** Every reply bubble to this question, in order: Grok Bot's row -> the longest text read from it. */
-    private val replies = LinkedHashMap<AccessibilityNodeInfo, String>()
+    /** Every reply bubble to this question, in order: Grok Bot's row -> its text, rebuilt as it streams. */
+    private val replies = LinkedHashMap<AccessibilityNodeInfo, ReplyText>()
     private var latestJumps = 0
     private var lastJumpAt = 0L
     var displayed: List<String>? = null
@@ -91,20 +95,16 @@ internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, r
 
         var changed = false
         for (row in candidates) {
-            val text = row.message.text
-            val previous = replies[row.host]
-            if (previous == null) {
-                if (replies.isEmpty() && text.messageKey() in olderReplies && !sawUnansweredPrompt) continue
-                replies[row.host] = text
-                changed = true
-            } else if (text.length > previous.length) {
-                // A streaming bubble grows; a clipped view may expose less text than we already read.
-                replies[row.host] = text
-                changed = true
+            var reply = replies[row.host]
+            if (reply == null) {
+                if (replies.isEmpty() && row.message.text.messageKey() in olderReplies && !sawUnansweredPrompt) continue
+                reply = ReplyText()
+                replies[row.host] = reply
             }
+            if (reply.update(row)) changed = true
         }
         if (!changed) return null
-        displayed = replies.values.toList()
+        displayed = replies.values.map { it.text }
         updatedAt = now
         return displayed
     }
@@ -115,6 +115,140 @@ internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, r
             if (!it.message.fromUser) olderReplies.add(it.message.text.messageKey())
         }
     }
+}
+
+/**
+ * The text of one reply bubble. Grok Bot's own summary of a long bubble lists the numbers of every list
+ * item but not their text ("1., 2., 3., ..."). The reply's lines are therefore read from the bubble's
+ * content, the WHOLE bubble, not only its part on screen: a reply often arrives at once and Grok Bot
+ * jumps to its end, so the beginning is never on screen (measured: Oxtak then only showed the end of a
+ * recipe). The bubble is re-read only when Grok Bot's summary of it changes, which is cheap to check.
+ * Successive readings are stitched together, in case Grok Bot drops part of a very long bubble.
+ * The summary is only a fallback (bubble without lines).
+ */
+internal class ReplyText {
+    private val lines = ArrayList<String>()
+    private var summary = ""
+    private var readForSummary: String? = null
+
+    val text: String get() = if (lines.isNotEmpty()) lines.joinToString("\n") else summary
+
+    /** Returns true when the text changed. */
+    fun update(row: BotMessageRow): Boolean {
+        val before = text
+        val summaryNow = row.message.text
+        if (summaryNow != readForSummary) {
+            readForSummary = summaryNow
+            stitch(row.host.replyBlocks())
+        }
+        // A clipped view may expose less of the summary than we already read: keep the longest.
+        if (summaryNow.length > summary.length) summary = summaryNow
+        return text != before
+    }
+
+    /**
+     * Adds the lines visible now ([window], top to bottom) to the lines already read. They are placed
+     * where they line up with what was already read, so the lines that scrolled away are kept. The
+     * newest version of each line wins: the last one may still be growing, and Grok Bot sometimes
+     * rewrites a line of a reply already shown (measured: "800 g de tomates concassées (ou 2 boîtes)"
+     * became "800 g de tomates concassées").
+     */
+    private fun stitch(window: List<String>) {
+        if (window.isEmpty()) return
+        if (lines.isEmpty()) {
+            lines.addAll(window)
+            return
+        }
+        val start = alignment(window)
+        if (start == null) {
+            // Nothing in common with what was read: Oxtak missed some lines (scans too far apart).
+            if (window.none { line -> lines.any { it.body() == line.body() } }) {
+                lines.add("…")
+                lines.addAll(window)
+            }
+            return
+        }
+        for ((offset, line) in window.withIndex()) {
+            val index = start + offset
+            if (index >= lines.size) lines.add(line) else lines[index] = keepNumber(lines[index], line)
+        }
+    }
+
+    /**
+     * A list item cut at the top of the screen has lost its number (already off screen) while its text is
+     * still visible: the number read earlier is kept.
+     */
+    private fun keepNumber(old: String, new: String): String {
+        if (itemNumber.containsMatchIn(new)) return new
+        val number = itemNumber.find(old)?.value ?: return new
+        return number + new
+    }
+
+    /** A line without its list number, for comparing two readings of it. */
+    private fun String.body(): String = replaceFirst(itemNumber, "").messageKey()
+
+    /**
+     * Where [window]'s first line sits in [lines]: the placement where most overlapping lines agree,
+     * allowing a few rewritten lines (at least half must agree). The last line read may be a shorter,
+     * earlier version of the one seen now.
+     */
+    private fun alignment(window: List<String>): Int? {
+        var best: Int? = null
+        var bestMatches = 0
+        for (start in lines.indices) {
+            var overlap = 0
+            var matches = 0
+            for (offset in window.indices) {
+                val index = start + offset
+                if (index >= lines.size) break
+                overlap++
+                val known = lines[index].body()
+                val seen = window[offset].body()
+                if (known == seen || (index == lines.lastIndex && seen.startsWith(known))) matches++
+            }
+            if (matches > 0 && matches * 2 >= overlap && matches >= bestMatches) {
+                best = start
+                bestMatches = matches
+            }
+        }
+        return best
+    }
+}
+
+private val listNumber = Regex("^\\d{1,3}[.)]$")
+/** The number at the start of a list item line, as written by replyBlocks ("1. "). */
+private val itemNumber = Regex("^\\d{1,3}[.)] ")
+
+/**
+ * The reply's lines in the bubble, top to bottom, including those off screen that Grok Bot still keeps:
+ * headings, paragraphs and list items, each on its own line, numbered items with their number
+ * ("1. ..."). A number whose text Grok Bot dropped is dropped too. List bullets are tiny decorative
+ * views that Android does not pass to Oxtak: bulleted items simply come as plain lines.
+ * Measured on the watch: a 22-line recipe is about 150 elements; the cap leaves room for long replies.
+ */
+private fun AccessibilityNodeInfo.replyBlocks(): List<String> {
+    val lines = ArrayList<String>()
+    var marker: String? = null
+    val stack = ArrayDeque<AccessibilityNodeInfo>()
+    stack.push(this)
+    var visited = 0
+    while (stack.isNotEmpty() && visited++ < 2000) {
+        val node = stack.pop()
+        if (node.packageName?.toString() != GROK) continue
+        val text = node.text?.toString()?.trim().orEmpty()
+        if (node.shortId == "link-hover-area") {
+            if (text.isNotEmpty()) lines.add(if (marker != null) "$marker $text" else text)
+            marker = null
+            continue
+        }
+        if (node.className == "android.widget.TextView" && listNumber.matches(text)) {
+            marker = text
+            continue
+        }
+        // Children in reverse so that they come off the stack in their on-screen order.
+        for (index in node.childCount - 1 downTo 0) node.getChild(index)?.let(stack::push)
+    }
+    return lines
 }
 
 private val messageWhitespace = Regex("[\\p{Z}\\s]+")
