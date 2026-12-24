@@ -12,9 +12,12 @@ import android.view.accessibility.AccessibilityEvent
  *   le bas. Oxtak ne gère pas « retour » lui-même ;
  * - partout ailleurs (réglages, onboarding, fenêtres d'Android) : « retour ».
  *
- * Ce bouton (périphérique « rotary_key ») envoie la touche F1, qu'aucune appli n'utilise. Un service
- * d'accessibilité voit les touches physiques AVANT les applis : on intercepte F1 et on demande à Android
- * l'action voulue. Les autres touches passent sans changement. Le service ne lit ni l'écran ni le texte
+ * Ce bouton (périphérique « rotary_key ») envoie la touche F1, qu'aucune appli n'utilise. Certaines ROM la
+ * traduisent déjà en « retour » (mesuré sur la montre de Samuel : /system/usr/keylayout/rotary_key.kl
+ * contient « key 59 BACK ») ; ce « retour » arrivait alors à Grok Bot, sous Oxtak, qui n'en fait rien.
+ * Un service d'accessibilité voit les touches physiques AVANT les applis : on intercepte le bouton sous
+ * ses deux formes et on demande à Android l'action voulue. Les autres touches, et le « retour » venu
+ * d'ailleurs, passent sans changement. Le service ne lit ni l'écran ni le texte
  * (voir res/xml/back_button_service.xml).
  *
  * L'appli au premier plan est demandée à Android AU MOMENT de l'appui (permission système REAL_GET_TASKS).
@@ -26,7 +29,7 @@ import android.view.accessibility.AccessibilityEvent
 class BackButtonService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode != KeyEvent.KEYCODE_F1) return false // les autres touches suivent leur chemin
+        if (!event.isWatchButton()) return false // les autres touches suivent leur chemin
         // Un appui = une action, au relâchement ; l'enfoncement (et sa répétition si on le tient) est avalé.
         if (event.action == KeyEvent.ACTION_UP) {
             val app = foregroundApp()
@@ -36,6 +39,10 @@ class BackButtonService : AccessibilityService() {
         }
         return true
     }
+
+    /** Le 2e bouton : F1, ou « retour » quand la ROM le traduit ainsi (il vient alors de « rotary_key »). */
+    private fun KeyEvent.isWatchButton(): Boolean =
+        keyCode == KeyEvent.KEYCODE_F1 || (keyCode == KeyEvent.KEYCODE_BACK && device?.name == BUTTON_DEVICE)
 
     /** L'appli de la tâche au premier plan (le panneau du haut, par-dessus, n'en est pas une). */
     @Suppress("DEPRECATION") // limitée aux tâches de l'appli SAUF avec REAL_GET_TASKS, accordée aux applis système
@@ -52,6 +59,9 @@ class BackButtonService : AccessibilityService() {
 
     private companion object {
         const val TAG = "BackButton"
+
+        /** Le périphérique d'entrée du 2e bouton, d'après le noyau de la montre. */
+        const val BUTTON_DEVICE = "rotary_key"
 
         /** Applis d'où le bouton ramène au cadran au lieu de faire « retour ». */
         val GO_HOME_FROM = setOf("com.oxtak.grokaudit", "ai.x.grok.bot")
