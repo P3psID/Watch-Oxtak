@@ -8,6 +8,10 @@
 !/oxtak-keyboard/
 /oxtak-keyboard/*
 !/oxtak-keyboard/src/
+!/oxtak-keyboard/relay/
+/oxtak-keyboard/relay/*
+!/oxtak-keyboard/relay/*.mjs
+!/oxtak-keyboard/relay/keyboard.js
 !/oxtak-keyboard/*.gradle.kts
 !/oxtak-keyboard/*.md
 !/oxtak-keyboard/gradle.properties

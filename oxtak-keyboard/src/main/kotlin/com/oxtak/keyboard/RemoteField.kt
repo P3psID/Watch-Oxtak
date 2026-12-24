@@ -16,6 +16,8 @@ internal enum class RemoteField(val preview: String) {
     PASSWORD("Oxtak-Demo!"),
     PIN("123456");
 
+    val isPassword: Boolean get() = this == PASSWORD || this == PIN
+
     companion object {
         fun forEditor(editor: EditorInfo?): RemoteField? {
             val inputType = editor?.inputType ?: return null
@@ -29,12 +31,13 @@ internal enum class RemoteField(val preview: String) {
                     variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                         variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> EMAIL
                     variation == InputType.TYPE_TEXT_VARIATION_URI -> WEB_ADDRESS
-                    privateEditor -> PASSWORD
+                    privateEditor -> null
                     inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0 -> MULTILINE
                     else -> TEXT
                 }
                 InputType.TYPE_CLASS_NUMBER -> when {
-                    variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD || privateEditor -> PIN
+                    variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD -> PIN
+                    privateEditor -> null
                     inputType and InputType.TYPE_NUMBER_FLAG_DECIMAL != 0 -> DECIMAL
                     else -> NUMBER
                 }

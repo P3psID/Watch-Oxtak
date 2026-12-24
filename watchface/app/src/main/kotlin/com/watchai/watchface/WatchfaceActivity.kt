@@ -39,7 +39,7 @@ import java.io.ByteArrayOutputStream
  *   c'est ce qu'utilisent les réveils et les écrans d'appel.
  * - Un glissement vers le haut demande au système de déverrouiller : sans code,
  *   c'est immédiat ; avec un code ou la biométrie, Android affiche son propre écran de saisie.
- * - Une fois déverrouillé, on ouvre le lanceur Android et son tiroir d'applications si disponible.
+ * - Une fois déverrouillé, on ouvre le menu d'applications du cadran.
  *
  * C'est [WakeService] qui remet cette activité devant à chaque extinction de l'écran.
  */
@@ -378,7 +378,7 @@ open class WatchfaceActivity : Activity() {
     }
 
     /** Demande au système de déverrouiller, puis ouvre la destination du geste. */
-    private fun unlock(destination: () -> Unit = ::openAndroidLauncher) {
+    private fun unlock(destination: () -> Unit = ::openWatchApps) {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard != null && keyguard.isKeyguardLocked) {
             keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
@@ -428,29 +428,8 @@ open class WatchfaceActivity : Activity() {
         if (!isHomeScreen) finishAndRemoveTask()
     }
 
-    private fun openAndroidLauncher() {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val launcher = packageManager.queryIntentActivities(home, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported && it.activityInfo.packageName != packageName }
-            ?.activityInfo
-        if (launcher == null) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val allApps = Intent(ACTION_ALL_APPS).setPackage(launcher.packageName)
-        // Le lanceur de la Joystar traite cette action dans son activité HOME.
-        val drawer = packageManager.queryIntentActivities(allApps, PackageManager.MATCH_SYSTEM_ONLY)
-            .firstOrNull { it.activityInfo.exported }
-            ?.activityInfo
-            ?: launcher
-        val openedDrawer = startLauncherActivity(allApps.setClassName(drawer.packageName, drawer.name))
-        if (!openedDrawer && !startLauncherActivity(home.setClassName(launcher.packageName, launcher.name))) {
-            Toast.makeText(this, R.string.launcher_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        if (!isHomeScreen) finishAndRemoveTask()
+    private fun openWatchApps() {
+        startActivity(Intent(this, WatchAppsActivity::class.java))
     }
 
     private fun startLauncherActivity(intent: Intent): Boolean {
@@ -490,7 +469,6 @@ open class WatchfaceActivity : Activity() {
         private const val GROK_WARMUP = "com.oxtak.grokaudit.action.WARM_GROK"
         private const val OPEN_OXTAK = "com.oxtak.grokaudit.action.OPEN_OXTAK"
         private var warmupPending = false
-        private const val ACTION_ALL_APPS = "android.intent.action.ALL_APPS"
         private const val EXTRA_PHOTO_TIME = "photo_time"
 
         /**

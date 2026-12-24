@@ -19,15 +19,16 @@
 
     <uses-permission android:name="com.oxtak.grokaudit.permission.WARM_GROK" />
 
-    <!-- Rend visibles Oxtak et le tiroir Android. -->
+    <!-- Rend visibles les applications du cadran et le lanceur par défaut. -->
     <queries>
+        <package android:name="ai.x.grok.bot" />
         <package android:name="com.oxtak.grokaudit" />
+        <package android:name="com.android.settings" />
+        <package android:name="org.cromite.cromite" />
+        <package android:name="com.android.vending" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.ALL_APPS" />
         </intent>
     </queries>
 
@@ -47,7 +48,7 @@
         </activity>
 
         <!-- La watchface « verrouillée » : plein écran, affichée PAR-DESSUS l'écran de verrouillage.
-             Un glissement vers le haut demande le déverrouillage puis ouvre le lanceur Android. -->
+             Un glissement vers le haut demande le déverrouillage puis ouvre le menu du cadran. -->
         <activity
             android:name=".WatchfaceActivity"
             android:exported="false"
@@ -70,6 +71,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".WatchAppsActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <!-- Surveille l'extinction de l'écran pour remettre la watchface devant. -->
         <service
