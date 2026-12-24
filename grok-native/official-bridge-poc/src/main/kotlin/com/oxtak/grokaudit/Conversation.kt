@@ -58,9 +58,11 @@ internal class Conversation {
         changed()
     }
 
-    fun showReply(text: String, replacesPartial: Boolean) {
-        val reply = Message(text, fromUser = false)
-        if (replacesPartial) transcript[transcript.lastIndex] = reply else transcript.add(reply)
+    /** Shows every reply to the last question (Grok Bot may answer with several bubbles). */
+    fun showReplies(replies: List<String>) {
+        val lastQuestion = transcript.indexOfLast { it.fromUser }
+        while (transcript.size > lastQuestion + 1) transcript.removeAt(transcript.lastIndex)
+        replies.forEach { transcript.add(Message(it, fromUser = false)) }
         changed()
     }
 

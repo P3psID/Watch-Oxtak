@@ -37,6 +37,14 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var stagedDictation: String? = null
     /** Set by openFromWatchface: Grok Bot's field still has to be emptied (see clearLeftover). */
     private var clearLeftoverDraft = false
+    /** After the first reply settles, keeps following the same question for later bubbles (see followReplies). */
+    private var followUp: ReplyReceipt? = null
+    /** Set by openFromWatchface: look for replies that arrived while Oxtak was closed (see startCatchUp). */
+    private var catchUpOnEnter = false
+    /** Replies already shown for the question being caught up; null outside a catch-up. */
+    private var catchUpSeen: Set<String>? = null
+    /** The last question sent from Oxtak and the replies shown for it, kept across visits. */
+    private val lastExchange by lazy { getSharedPreferences("last_exchange", MODE_PRIVATE) }
     private var voiceEndedRequested = false
     private var voiceStartRequested = false
     private var triedDismissRecording = false
@@ -206,6 +214,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         stagedDictation = null
         draftRecovery.edit().remove("draft").remove("native_dictation").apply()
         clearLeftoverDraft = true
+        catchUpOnEnter = true
         val cover = windowContent ?: return false
         // Give the opaque cover a frame before bringing the existing Grok task forward.
         cover.postOnAnimation {
@@ -232,7 +241,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val state = model ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (event.packageName?.toString() != GROK) return
-            if (pending == null && replyReceipt == null && state.voice == null &&
+            if (pending == null && replyReceipt == null && followUp == null && state.voice == null &&
                 dictation == null && accountScreen == null &&
                 event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE == 0) return
         }
@@ -246,7 +255,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             handler.postDelayed(scan, 16)
         } else if (!handler.hasCallbacks(scan)) {
             val interval = when {
-                replyReceipt != null -> 320
+                replyReceipt != null || followUp != null -> 320
                 pending != null || dictation?.keep != null || voiceControl != null || voiceEndedRequested -> 90
                 else -> 140
             }
@@ -294,7 +303,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         handler.removeCallbacks(lostWindow)
         wasGrok = true
         if (signInDeparture == false) return
-        val needsTranscript = replyReceipt != null || state.voice != null ||
+        val needsTranscript = replyReceipt != null || followUp != null || state.voice != null ||
             pending == GrokAction.SEND || pending == GrokAction.SEARCH_RESULT
         val nodes = grokNodes(root, includeTranscript = needsTranscript)
         val composer = nodes.composer()
@@ -313,7 +322,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             pending = GrokAction.ENTER
             deadline(18_000)
         }
-        if (pending == null && replyReceipt == null && state.voice == null && dictation == null) return
+        if (pending == null && replyReceipt == null && followUp == null && state.voice == null && dictation == null) return
         if (handleSavedRecording(nodes, state)) return
         if ((pending == GrokAction.SEND || pending == GrokAction.VOICE ||
                 (pending == GrokAction.DICTATE && dictation == null) || replyReceipt != null) &&
@@ -334,6 +343,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                     pending = null
                     handler.removeCallbacks(timedOut)
                     attach()
+                    if (catchUpOnEnter) {
+                        catchUpOnEnter = false
+                        startCatchUp()
+                    }
                 } else {
                     if (!enteredChat) enteredChat = nodes.control("chat with grok bot").press()
                     retryControls(190)
@@ -356,6 +369,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             if (replyReceipt === receiptBeforeActions) readReply(nodes, composer)
             if (replyReceipt != null) retryControls(650)
         }
+        if (replyReceipt == null && pending == null && state.voice == null) followUp?.let { followReplies(nodes, it) }
         if (dictation != null) updateDictation(nodes, composer)
         if (state.voice != null && voiceControls != null) syncVoice(nodes, composer != null, voiceControls)
         if (voiceEndedRequested) retryControls(170)
@@ -400,6 +414,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         replyReceipt = ReplyReceipt(question, rowsBeforeEditing + visibleBeforeSend, state.messages.takeLast(12))
+        followUp = null
+        catchUpSeen = null
+        rememberQuestion(question)
         rowsBeforeEditing = emptyList()
         pending = null
         prompt = null
@@ -421,20 +438,16 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val state = model ?: return
         val receipt = replyReceipt ?: return
         val now = SystemClock.uptimeMillis()
-        val replacesPartial = receipt.displayed != null
         val draftCleared = input != null && input.readDraft().isBlank()
-        val jump = nodes.firstOrNull { node ->
-            node.isClickable && "scroll to latest" in node.labels &&
-                generateSequence(node.parent) { it.parent }.take(4)
-                    .any { it.shortId == "transcript-jump-to-latest" }
-        }
+        val jump = nodes.jumpToLatest()
         if (followLatest && draftCleared && jump != null && receipt.followLatest(now) { jump.press() }) {
             retryControls(240)
             return
         }
         val atLiveEnd = jump == null && nodes.any { it.shortId == "virtual-leading-accessory" }
         receipt.read(nodes.visibleBotRows(), draftCleared, atLiveEnd, now)?.let {
-            state.showReply(it, replacesPartial)
+            state.showReplies(it)
+            rememberReplies(it)
         }
         if (receipt.displayed != null && draftCleared && now - receipt.updatedAt >= 1800 &&
             nodes.control("start voice chat", "start dictation") != null) {
@@ -442,7 +455,75 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }
     }
 
+    /**
+     * After the first reply settled (the user can act again), keeps following the same question: Grok Bot
+     * may think, then send another bubble. Stops [FOLLOW_UP_MS] after the last new text, or as soon as the
+     * user sends, calls or leaves. Also used for the catch-up when reopening (see startCatchUp).
+     */
+    private fun followReplies(nodes: List<AccessibilityNodeInfo>, receipt: ReplyReceipt) {
+        val state = model ?: return
+        val now = SystemClock.uptimeMillis()
+        if (now - receipt.updatedAt > FOLLOW_UP_MS) {
+            followUp = null
+            catchUpSeen = null
+            return
+        }
+        val jump = nodes.jumpToLatest()
+        if (jump != null && receipt.followLatest(now) { jump.press() }) {
+            retryControls(240)
+            return
+        }
+        val atLiveEnd = jump == null && nodes.any { it.shortId == "virtual-leading-accessory" }
+        val replies = receipt.read(nodes.visibleBotRows(), draftCleared = true, atLiveEnd, now) ?: return
+        val seen = catchUpSeen
+        if (seen != null) {
+            // Reopened from the watch: show the conversation only if Grok Bot said something new since.
+            if (replies.all { it.messageKey() in seen }) return
+            catchUpSeen = null
+            state.showMessages(listOf(Message(receipt.question, fromUser = true)) + replies.map { Message(it, fromUser = false) })
+        } else {
+            state.showReplies(replies)
+        }
+        rememberReplies(replies)
+    }
+
+    /**
+     * Reopened from the watch: if the last question was asked less than [CATCH_UP_WINDOW_MS] ago, look in
+     * Grok Bot for replies that arrived while Oxtak was closed. Nothing new: Oxtak stays on its home screen.
+     */
+    private fun startCatchUp() {
+        val question = lastExchange.getString("question", null) ?: return
+        if (System.currentTimeMillis() - lastExchange.getLong("asked_at", 0L) > CATCH_UP_WINDOW_MS) return
+        catchUpSeen = savedReplies().mapTo(HashSet()) { it.messageKey() }
+        followUp = ReplyReceipt(question, emptyList(), emptyList(), catchUp = true, startedAt = SystemClock.uptimeMillis())
+        queue()
+    }
+
+    private fun rememberQuestion(question: String) {
+        lastExchange.edit().putString("question", question).putLong("asked_at", System.currentTimeMillis())
+            .remove("replies").apply()
+    }
+
+    private fun rememberReplies(replies: List<String>) {
+        lastExchange.edit().putString("replies", org.json.JSONArray(replies).toString()).apply()
+    }
+
+    private fun savedReplies(): List<String> = try {
+        val array = org.json.JSONArray(lastExchange.getString("replies", null) ?: "[]")
+        List(array.length()) { array.getString(it) }
+    } catch (_: org.json.JSONException) {
+        emptyList()
+    }
+
+    private fun List<AccessibilityNodeInfo>.jumpToLatest() = firstOrNull { node ->
+        node.isClickable && "scroll to latest" in node.labels &&
+            generateSequence(node.parent) { it.parent }.take(4)
+                .any { it.shortId == "transcript-jump-to-latest" }
+    }
+
     private fun finishReply(state: Conversation) {
+        // The user can act again, but later bubbles to this question are still followed.
+        followUp = replyReceipt?.takeIf { it.displayed != null }
         replyReceipt = null
         state.sending = false
         handler.removeCallbacks(retryControls)
@@ -543,6 +624,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             GrokAction.MUTE, GrokAction.SPEAKER, GrokAction.END_CALL -> requestVoiceControl(state, action)
             GrokAction.SEND, GrokAction.VOICE -> {
                 if (pending != null || state.sending) return
+                // A new message or a call: stop following the previous question.
+                followUp = null
+                catchUpSeen = null
                 if (action == GrokAction.SEND) {
                     val draft = state.draft.trim().takeIf { it.isNotBlank() } ?: return
                     prompt = draft
@@ -1205,6 +1289,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun release(removeImmediately: Boolean = false) {
         resetCommand()
+        followUp = null
+        catchUpSeen = null
+        catchUpOnEnter = false
         clearSearch()
         handler.removeCallbacks(scan)
         handler.removeCallbacks(lostWindow)
@@ -1253,5 +1340,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
         private val navigation = setOf(GrokAction.HISTORY, GrokAction.SEARCH, GrokAction.ACCOUNT, GrokAction.SETTINGS)
         private val voicePhaseLabels = setOf("connecting", "reconnecting", "speaking", "thinking", "listening")
+
+        /** How long later bubbles to a question are followed after the last new text. */
+        private const val FOLLOW_UP_MS = 90_000L
+        /** Catch-up on reopening only for a question asked less than this long ago. */
+        private const val CATCH_UP_WINDOW_MS = 15 * 60_000L
     }
 }

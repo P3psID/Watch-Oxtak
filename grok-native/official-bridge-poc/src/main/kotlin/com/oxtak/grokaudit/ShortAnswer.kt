@@ -32,19 +32,34 @@ internal fun List<AccessibilityNodeInfo>.visibleBotRows(): List<BotMessageRow> {
     }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
 }
 
-internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, recentMessages: List<Message>) {
+/**
+ * Follows Grok Bot's answer to one question. Grok Bot may answer with SEVERAL bubbles (a first reply,
+ * some thinking, then another one): every bot bubble after the question is kept, in order, even when an
+ * earlier one has scrolled out of Grok Bot's view.
+ *
+ * [catchUp]: built when Oxtak reopens for a question asked earlier; the question may be out of view, so
+ * the bot bubbles at the live end are taken as its replies.
+ */
+internal class ReplyReceipt(
+    val question: String,
+    beforeSend: List<BotMessageRow>,
+    recentMessages: List<Message>,
+    catchUp: Boolean = false,
+    startedAt: Long = 0L,
+) {
     private val prompt = question.messageKey()
     private val olderRows = beforeSend.mapTo(HashSet()) { it.host }
     private val olderReplies = (beforeSend.map { it.message } + recentMessages)
         .filterNot { it.fromUser }.mapTo(HashSet()) { it.text.messageKey() }
-    private var accepted = false
-    private var sawUnansweredPrompt = false
-    private var replyHost: AccessibilityNodeInfo? = null
+    private var accepted = catchUp
+    private var sawUnansweredPrompt = catchUp
+    /** Every reply bubble to this question, in order: Grok Bot's row -> the longest text read from it. */
+    private val replies = LinkedHashMap<AccessibilityNodeInfo, String>()
     private var latestJumps = 0
     private var lastJumpAt = 0L
-    var displayed: String? = null
+    var displayed: List<String>? = null
         private set
-    var updatedAt = 0L
+    var updatedAt = startedAt
         private set
 
     fun followLatest(now: Long, jump: () -> Boolean): Boolean {
@@ -54,37 +69,53 @@ internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, r
         return true
     }
 
-    fun read(visible: List<BotMessageRow>, draftCleared: Boolean, atLiveEnd: Boolean, now: Long): String? {
+    /** Reads the visible rows; returns every reply so far when something new appeared, otherwise null. */
+    fun read(visible: List<BotMessageRow>, draftCleared: Boolean, atLiveEnd: Boolean, now: Long): List<String>? {
         accepted = accepted || draftCleared
         if (!accepted) return null
 
         val promptIndex = visible.indexOfLast {
             it.message.fromUser && it.host !in olderRows && it.message.text.messageKey() == prompt
         }
-        val current = if (promptIndex >= 0) {
+        val candidates = if (promptIndex >= 0) {
             rememberPreviousRows(visible.take(promptIndex))
             if (promptIndex == visible.lastIndex) sawUnansweredPrompt = true
-            visible.drop(promptIndex + 1).takeWhile { !it.message.fromUser }
-                .lastOrNull { it.host !in olderRows }
+            visible.drop(promptIndex + 1).takeWhile { !it.message.fromUser }.filter { it.host !in olderRows }
         } else {
-            visible.lastOrNull { !it.message.fromUser && it.host == replyHost }
-                ?: visible.lastOrNull()?.takeIf {
-                    sawUnansweredPrompt && atLiveEnd && !it.message.fromUser &&
-                        it.host !in olderRows && it.message.text.messageKey() !in olderReplies
+            // The question scrolled out of view: the replies already followed, plus new bot bubbles
+            // below them at the live end.
+            val lastKnown = visible.indexOfLast { it.host in replies }
+            val known = visible.filter { !it.message.fromUser && it.host in replies }
+            // Another user message below: those bubbles answer something else (asked elsewhere).
+            val otherQuestion = visible.drop(lastKnown + 1).any { it.message.fromUser }
+            val fresh = if ((sawUnansweredPrompt || replies.isNotEmpty()) && atLiveEnd && !otherQuestion) {
+                visible.drop(lastKnown + 1).filter {
+                    !it.message.fromUser && it.host !in olderRows && it.message.text.messageKey() !in olderReplies
                 }
-        } ?: return null
+            } else {
+                emptyList()
+            }
+            known + fresh
+        }
 
-        val text = current.message.text
-        val previous = displayed
-        if (previous == null && text.messageKey() in olderReplies && !sawUnansweredPrompt) return null
-        // A clipped view of a streaming bubble may expose less text than we already read.
-        if (previous != null && text.length < previous.length) return null
-
-        replyHost = current.host
-        if (text == previous) return null
-        displayed = text
+        var changed = false
+        for (row in candidates) {
+            val text = row.message.text
+            val previous = replies[row.host]
+            if (previous == null) {
+                if (replies.isEmpty() && text.messageKey() in olderReplies && !sawUnansweredPrompt) continue
+                replies[row.host] = text
+                changed = true
+            } else if (text.length > previous.length) {
+                // A streaming bubble grows; a clipped view may expose less text than we already read.
+                replies[row.host] = text
+                changed = true
+            }
+        }
+        if (!changed) return null
+        displayed = replies.values.toList()
         updatedAt = now
-        return text
+        return displayed
     }
 
     private fun rememberPreviousRows(rows: List<BotMessageRow>) {
@@ -98,7 +129,7 @@ internal class ReplyReceipt(question: String, beforeSend: List<BotMessageRow>, r
 private val messageWhitespace = Regex("[\\p{Z}\\s]+")
 private val controlDescriptions = setOf("dismiss message", "copy message", "read aloud", "share message")
 
-private fun String.messageKey(): String =
+internal fun String.messageKey(): String =
     java.text.Normalizer.normalize(this, java.text.Normalizer.Form.NFC)
         .replace('’', '\'').replace("\u00ad", "")
         .replace(messageWhitespace, " ").trim()
