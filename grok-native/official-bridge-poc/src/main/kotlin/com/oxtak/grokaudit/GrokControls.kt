@@ -4,14 +4,21 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.util.ArrayDeque
 import java.util.Locale
 
-internal fun grokNodes(root: AccessibilityNodeInfo?, includeTranscript: Boolean = true): List<AccessibilityNodeInfo> {
-    if (root?.packageName?.toString() != GROK) return emptyList()
+internal fun grokNodes(root: AccessibilityNodeInfo?, includeTranscript: Boolean = true): List<AccessibilityNodeInfo> =
+    appNodes(root, GROK, includeTranscript)
+
+internal fun appNodes(
+    root: AccessibilityNodeInfo?,
+    owner: String,
+    includeTranscript: Boolean = false,
+): List<AccessibilityNodeInfo> {
+    if (root?.packageName?.toString() != owner) return emptyList()
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     val found = ArrayList<AccessibilityNodeInfo>()
     queue.add(root)
     while (queue.isNotEmpty() && found.size < 320) {
         val node = queue.removeFirst()
-        if (!node.isVisibleToUser || node.packageName?.toString() != GROK) continue
+        if (!node.isVisibleToUser || node.packageName?.toString() != owner) continue
         found.add(node)
         when (node.shortId) {
             // The reply parser reads each bubble directly.
@@ -34,11 +41,11 @@ internal fun List<AccessibilityNodeInfo>.control(vararg names: String): Accessib
 internal fun AccessibilityNodeInfo.isTranscriptContent(): Boolean =
     generateSequence(this) { it.parent }.take(16).any { it.shortId == "transcript-scroll" }
 
-internal fun AccessibilityNodeInfo.clickableAncestor(): AccessibilityNodeInfo? {
+internal fun AccessibilityNodeInfo.clickableAncestor(owner: String = GROK): AccessibilityNodeInfo? {
     var candidate: AccessibilityNodeInfo? = this
     repeat(4) {
         val current = candidate ?: return null
-        if (current.packageName?.toString() != GROK || !current.isEnabled) return null
+        if (current.packageName?.toString() != owner || !current.isEnabled) return null
         if (current.isClickable) return current
         candidate = current.parent
     }

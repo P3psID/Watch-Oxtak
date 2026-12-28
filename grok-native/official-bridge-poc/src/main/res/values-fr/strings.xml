@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grok_update_required">Grok Bot doit être mis à jour. Mettez-le à jour dans Google Play, puis rouvrez Oxtak.</string>
+    <string name="grok_update_not_dismissed">La fenêtre de mise à jour de Grok Bot est toujours ouverte. Rouvrez Oxtak pour réessayer.</string>
+    <string name="grok_update_not_resumed">Grok Bot n’a pas repris. Rouvrez Oxtak pour réessayer.</string>
+    <string name="grok_update_back_to_watch">Retour au cadran</string>
+    <string name="grok_transcription_failed">La transcription a échoué. Touchez le microphone pour réessayer.</string>
+    <string name="grok_dialog_reopening">Réouverture de Grok Bot…</string>
+    <string name="grok_dialog_reopen_failed">Grok Bot est resté bloqué. Revenez au cadran, puis rouvrez Oxtak pour réessayer.</string>
+    <string name="grok_startup_delayed">Grok Bot met du temps à s’ouvrir. Revenez au cadran pour réessayer.</string>
+</resources>

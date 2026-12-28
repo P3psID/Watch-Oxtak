@@ -5,6 +5,12 @@ import android.content.Intent
 
 internal const val GROK = "ai.x.grok.bot"
 
+internal fun Context.grokLaunchIntent(restart: Boolean): Intent? {
+    val intent = packageManager.getLaunchIntentForPackage(GROK) ?: return null
+    if (restart) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    return intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+}
+
 internal fun Context.openGrok(intent: Intent): Boolean = try {
     startActivity(intent)
     true
@@ -39,6 +45,8 @@ internal class Conversation {
     var finalizingDictation = false
     var savedRecordingPrompt = false
     var notice: String? = null
+    var accountInfo: GrokAccountInfo? = null
+    var accountLoading = false
     var voice: VoiceSession? = null
     var voiceMessages: List<Message> = emptyList()
     var searchHits: List<SearchHit> = emptyList()
@@ -94,6 +102,7 @@ internal interface ScreenActions {
     fun perform(action: GrokAction)
     fun logOut(): Boolean
     fun cancelLogout()
+    fun loadAccount()
     fun dictate()
     fun discardDraft()
     fun resolveSavedRecording(discard: Boolean)

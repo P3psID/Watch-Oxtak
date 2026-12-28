@@ -133,7 +133,7 @@ internal class GrokBootWarmup(private val service: ProbeService) {
         val app = root?.packageName?.toString()
         if (!returningHome && app == GROK) {
             val nodes = grokNodes(root, includeTranscript = false)
-            if (nodes.composer() != null) {
+            if (nodes.grokUpdatePrompt() != null || nodes.grokBlockingDialog() != null || nodes.composer() != null) {
                 returningHome = true
             } else if (!openedChat) {
                 openedChat = nodes.control("chat with grok bot").press()

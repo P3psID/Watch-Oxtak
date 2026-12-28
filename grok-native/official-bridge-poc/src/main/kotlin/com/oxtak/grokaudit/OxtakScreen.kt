@@ -87,6 +87,14 @@ internal class OxtakScreen(
         contentDescription = "Grok is preparing a reply"
         setPadding(d(25), d(2), 0, d(5))
     }
+    private val accountToggle = icon(Glyph.PANEL, "Open account panel", surface, glyphSize = 24, click = ::toggleAccountPanel)
+    private val accountScrim = View(context).apply {
+        setBackgroundColor(0x99000000.toInt())
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setOnClickListener { toggleAccountPanel() }
+        visibility = GONE
+    }
+    private val accountPanel = LeftPanel(context, ::toggleAccountPanel).apply { visibility = GONE }
     private val logout = icon(Glyph.EXIT, "Log out", surface, glyphSize = 30, click = ::showLogoutConfirmation)
     private var logoutConfirmation: LogoutConfirmation? = null
     val showingLogoutConfirmation: Boolean get() = logoutConfirmation != null
@@ -128,10 +136,16 @@ internal class OxtakScreen(
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         }
         body.addView(controls, lp(MATCH_PARENT, d(85)).apply { bottomMargin = d(25) })
+        addView(accountToggle, LayoutParams(d(48), d(48), Gravity.TOP or Gravity.START).apply {
+            topMargin = d(12)
+            marginStart = d(12)
+        })
         addView(logout, LayoutParams(d(48), d(48), Gravity.TOP or Gravity.END).apply {
             topMargin = d(12)
             marginEnd = d(12)
         })
+        addView(accountScrim, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        addView(accountPanel, LayoutParams(d(273), MATCH_PARENT, Gravity.START))
 
         render()
     }
@@ -223,8 +237,10 @@ internal class OxtakScreen(
         }
         if (listening.text != caption) listening.text = caption
         wave.setRestingLevel(if (state.dictationListening) .55f else 0f)
+        setAvailable(dictate, !state.accountLoading)
+        setAvailable(call, !state.accountLoading)
         setAvailable(cancel, !state.sending)
-        setAvailable(send, !state.sending && state.draft.isNotBlank())
+        setAvailable(send, !state.sending && state.draft.isNotBlank() && !state.accountLoading)
         setAvailable(confirm, !state.finalizingDictation)
     }
 
@@ -251,9 +267,16 @@ internal class OxtakScreen(
         val voice = state.voice
         val voiceMode = voice != null
         val inChat = state.messages.isNotEmpty() && !state.showHome
+        val panelOpen = accountPanel.visibility == VISIBLE
         body.visibility = if (showingLogoutConfirmation) INVISIBLE else VISIBLE
-        logout.visibility = if (!showingLogoutConfirmation && !voiceMode && !inChat && !state.dictating &&
-            !state.sending && !state.savedRecordingPrompt && state.draft.isEmpty()) VISIBLE else GONE
+        body.importantForAccessibility = if (panelOpen) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        val homeActionsVisible = !panelOpen && !showingLogoutConfirmation && !voiceMode && !inChat &&
+            !state.dictating && !state.sending && !state.savedRecordingPrompt && state.draft.isEmpty()
+        accountToggle.visibility = if (homeActionsVisible) VISIBLE else GONE
+        logout.visibility = accountToggle.visibility
+        setAvailable(logout, !state.accountLoading)
+        if (panelOpen) accountPanel.bind(state.accountInfo, state.accountLoading)
         callStage.visibility = if (voiceMode) VISIBLE else GONE
         controls.visibility = if (voiceMode) VISIBLE else GONE
         homeLogo.visibility = if (!voiceMode && !inChat) VISIBLE else GONE
@@ -315,6 +338,21 @@ internal class OxtakScreen(
 
     private fun perform(action: GrokAction) = actions.perform(action)
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        accountPanel.layoutParams = (accountPanel.layoutParams as LayoutParams).apply {
+            width = minOf(d(273), (w * .84f).toInt())
+        }
+    }
+
+    private fun toggleAccountPanel() {
+        val opening = accountPanel.visibility != VISIBLE
+        accountPanel.visibility = if (opening) VISIBLE else GONE
+        accountScrim.visibility = accountPanel.visibility
+        if (opening) actions.loadAccount()
+        render()
+    }
+
     private fun showLogoutConfirmation() {
         if (logoutConfirmation != null) return
         val confirmation = LogoutConfirmation(context, actions::logOut, ::dismissLogoutConfirmation)
@@ -338,6 +376,10 @@ internal class OxtakScreen(
     }
 
     fun handleBack(): Boolean {
+        if (accountPanel.visibility == VISIBLE) {
+            toggleAccountPanel()
+            return true
+        }
         if (logoutConfirmation != null) {
             dismissLogoutConfirmation()
             return true

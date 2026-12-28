@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="probe_description">À ta demande, Oxtak utilise l’écran de Grok pour envoyer ton message et lire sa réponse. Les autres applications sont exclues.</string>
+    <string name="probe_description">À ta demande, Oxtak utilise l’écran de Grok pour envoyer ton message et lire sa réponse. Oxtak peut aussi reconnaître une fenêtre de mise à jour de Grok Bot dans Google Play.</string>
+    <string name="grok_update_required">Grok Bot update required. Update it in Google Play, then reopen Oxtak.</string>
+    <string name="grok_update_not_dismissed">Couldn’t dismiss the Grok Bot update prompt. Reopen Oxtak to try again.</string>
+    <string name="grok_update_not_resumed">Grok Bot hasn’t resumed. Reopen Oxtak to try again.</string>
+    <string name="grok_update_back_to_watch">Back to watch</string>
+    <string name="grok_transcription_failed">Transcription failed. Tap the microphone to try again.</string>
+    <string name="grok_dialog_reopening">Reopening Grok Bot…</string>
+    <string name="grok_dialog_reopen_failed">Grok Bot hasn’t resumed. Return to the watch face and reopen Oxtak to try again.</string>
+    <string name="grok_startup_delayed">Grok Bot is taking longer to open. Return to the watch face to try again.</string>
 </resources>

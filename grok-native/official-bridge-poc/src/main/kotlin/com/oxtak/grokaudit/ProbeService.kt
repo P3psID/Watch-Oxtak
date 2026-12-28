@@ -31,6 +31,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var signInHandoff: SignInHandoff? = null
     private var accountRecovery: AccountRecovery? = null
     private var unconfirmedLogout: AccountRecovery? = null
+    private var accountRead: GrokAccountRead? = null
+    private var grokUpdate: GrokUpdateWait? = null
+    private var blockingDialogWait: BlockingDialogWait? = null
     private var unexpectedScreenSince = 0L
     private var speech: SpeechInput? = null
     private var pending: GrokAction? = null
@@ -70,6 +73,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private val signInTimeout = Runnable {
         updateSignInWindow()
         val phase = signInHandoff?.phase
+        if (phase != null && phase != SignInPhase.BROWSING &&
+            observeGrokInterruption(grokNodes(botRoot(), includeTranscript = false))) {
+            waitForSignIn(1_000)
+            return@Runnable
+        }
         if ((phase == SignInPhase.PREPARING || phase == SignInPhase.RETURNING) &&
             recoverUnexpectedGrokScreen()) return@Runnable
         when (phase) {
@@ -87,6 +95,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private val accountRecoveryTimeout = Runnable {
         val recovery = accountRecovery ?: return@Runnable
         val nodes = grokNodes(botRoot(), includeTranscript = false)
+        if (observeGrokInterruption(nodes)) return@Runnable
         val signedOut = if (recovery.userRequested) nodes.confirmsSignOut()
         else nodes.composer() == null && nodes.showsLoginPage()
         if (signedOut) {
@@ -118,6 +127,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
     private val timedOut = Runnable {
         val state = model ?: return@Runnable
+        if (observeGrokInterruption(grokNodes(botRoot(), includeTranscript = false))) {
+            if (pending != null || replyReceipt != null || dictation != null ||
+                voiceStartRequested || voiceEndedRequested) deadline(1_000)
+            return@Runnable
+        }
         if (pending == GrokAction.ENTER) {
             readBot()
             if (pending == GrokAction.ENTER) {
@@ -125,6 +139,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                     resetCommand()
                     state.notice = "Grok Bot didn’t confirm sign-out."
                     state.changed()
+                } else if (clearLeftoverDraft) {
+                    val cover = windowContent?.getChildAt(0) as? StartupCover
+                    cover?.showFailure(
+                        getString(R.string.grok_startup_delayed), getString(R.string.grok_update_back_to_watch),
+                        ::returnToWatchFromNotice,
+                    )
+                    retryControls(500)
                 } else if (!recoverUnexpectedGrokScreen()) {
                     showAccount()
                 }
@@ -191,6 +212,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_SCREEN_OFF || windowContent == null ||
                 accountRequested || signInHandoff != null || accountRecovery != null ||
+                model?.accountLoading == true || blockingDialogWait?.stalled == false ||
                 pending == GrokAction.ENTER) return
             val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             val homePackage = packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
@@ -218,12 +240,16 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         speech?.cancel()
     }
 
-    fun prepare(): Boolean {
-        if (accountRequested || signInHandoff != null || accountRecovery != null) return false
-        if (windowContent != null) return true
+    fun prepare(fromWatchface: Boolean = false): Boolean {
+        if (!fromWatchface) {
+            if (accountRequested || signInHandoff != null || accountRecovery != null) return false
+            if (windowContent != null) return true
+        }
         release()
-        model = Conversation().apply { draft = draftRecovery.getString("draft", "").orEmpty() }
-        stagedDictation = draftRecovery.getString("native_dictation", null)
+        model = Conversation().apply {
+            if (!fromWatchface) draft = draftRecovery.getString("draft", "").orEmpty()
+        }
+        if (!fromWatchface) stagedDictation = draftRecovery.getString("native_dictation", null)
         val existingCover = bootWarmup.takeCover()
         val cover = existingCover ?: android.widget.FrameLayout(this)
         showStartupCover(cover)
@@ -236,6 +262,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             }
         }
         windowContent = cover
+        clearLeftoverDraft = fromWatchface
+        if (fromWatchface) draftRecovery.edit().remove("draft").remove("native_dictation").apply()
         pending = GrokAction.ENTER
         deadline(18_000)
         return true
@@ -247,18 +275,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     fun openFromWatchface(): Boolean {
         if (watchUnavailable()) return false
-        val intent = packageManager.getLaunchIntentForPackage(GROK)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION) ?: return false
-        if (!prepare()) return false
-        // Each visit from the watch starts with an empty composer. An unsent dictation from a previous
-        // visit stayed in Grok Bot's own field, and every later send then failed with
-        // "Grok Bot already has another draft". Grok Bot's field is emptied once its chat is reached.
-        model?.draft = ""
-        stagedDictation = null
-        draftRecovery.edit().remove("draft").remove("native_dictation").apply()
-        clearLeftoverDraft = true
+        val intent = grokLaunchIntent(restart = true) ?: return false
+        if (!prepare(fromWatchface = true)) return false
         val cover = windowContent ?: return false
-        // Give the opaque cover a frame before bringing the existing Grok task forward.
+        // Give the opaque cover a frame before creating a new Grok task.
         cover.postOnAnimation {
             cover.postOnAnimation launch@{
                 if (windowContent !== cover) return@launch
@@ -290,6 +310,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val changedApp = event.packageName?.toString()
+            if (changedApp == PLAY_STORE) {
+                queue()
+                return
+            }
             if (changedApp != GROK) {
                 val handoff = signInHandoff
                 if (handoff?.phase == SignInPhase.BROWSING && changedApp in handoff.browsers) queue()
@@ -297,7 +321,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             }
             if (pending == null && replyReceipt == null && followUp == null && state.voice == null &&
                 dictation == null && signInHandoff == null && accountRecovery == null && unconfirmedLogout == null &&
-                event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE == 0) return
+                accountRead == null && grokUpdate == null && blockingDialogWait == null &&
+                event.contentChangeTypes and (AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE or
+                    AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) == 0) return
         }
         queue()
     }
@@ -341,6 +367,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         val root = botRoot()
+        val needsTranscript = replyReceipt != null || followUp != null || state.voice != null ||
+            pending == GrokAction.SEND || pending == GrokAction.SEARCH_RESULT
+        val nodes = grokNodes(root, includeTranscript = needsTranscript)
+        if (observeGrokInterruption(nodes)) return
         if (root == null) {
             if (!watchUnavailable()) {
                 if (handoff != null || accountRecovery != null) {
@@ -349,6 +379,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 }
                 val foreground = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                     ?.root?.packageName?.toString()
+                if (accountRead != null && (foreground == null || foreground == GROK)) {
+                    advanceAccountRead(state, emptyList(), signedOut = false)
+                    return
+                }
                 if (wasGrok && pending == null && (foreground == null || foreground == GROK)) {
                     if (unconfirmedLogout != null) return
                     if (unexpectedScreenTimedOut()) showAccount(loginNotice = "Grok Bot did not respond.")
@@ -366,14 +400,15 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }
         handler.removeCallbacks(lostWindow)
         wasGrok = true
-        val needsTranscript = replyReceipt != null || followUp != null || state.voice != null ||
-            pending == GrokAction.SEND || pending == GrokAction.SEARCH_RESULT
-        val nodes = grokNodes(root, includeTranscript = needsTranscript)
         val composer = nodes.composer()
         val waitingForBrowser = handoff != null &&
             nodes.any { node -> node.labels.any { it.startsWith("waiting for browser") } }
         val signedOut = composer == null && (waitingForBrowser || nodes.showsLoginPage())
         val chatAvailable = composer != null || nodes.hasHomeControls()
+        if (accountRead != null) {
+            advanceAccountRead(state, nodes, signedOut = nodes.confirmsSignOut())
+            return
+        }
         // After a timeout, observe the actual result and allow only navigation back to chat.
         unconfirmedLogout?.let { recovery ->
             if (nodes.confirmsSignOut()) {
@@ -390,6 +425,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             if (signedOut) return
         }
         if (accountRecovery == null && !signedOut && screen?.showingLogoutConfirmation == true) return
+        if (accountRecovery == null && handoff == null && !chatAvailable && nodes.showsAccountSheet()) {
+            nodes.nativeAccountControl("close", "fermer").press()
+            retryControls(550)
+            return
+        }
         if (accountRecovery == null && !signedOut && !chatAvailable &&
             nodes.showsGrokSubscriptionScreen()) {
             startAccountRecovery(subscriptionRequired = true)
@@ -636,6 +676,245 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private fun List<AccessibilityNodeInfo>.confirmsSignOut(): Boolean =
         composer() == null && !hasHomeControls() && showsLoginPage()
 
+    private fun observeGrokInterruption(nodes: List<AccessibilityNodeInfo>): Boolean =
+        observeGrokUpdate(nodes) || observeBlockingDialog(nodes)
+
+    private fun observeBlockingDialog(nodes: List<AccessibilityNodeInfo>): Boolean {
+        val state = model ?: return false
+        val host = windowContent ?: return false
+        if (watchUnavailable()) return blockingDialogWait != null
+        val dialog = nodes.grokBlockingDialog()
+        if (dialog == null && blockingDialogWait == null) return false
+
+        val foreground = windows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+        }?.root?.packageName?.toString()
+        if (foreground != null && foreground != GROK) {
+            clearBlockingDialogWait()
+            return false
+        }
+        if (dialog == null && nodes.confirmsSignOut()) {
+            clearBlockingDialogWait()
+            return false
+        }
+
+        val now = SystemClock.uptimeMillis()
+        val waiting = blockingDialogWait ?: BlockingDialogWait(GrokBlockingRecovery(now)).also {
+            blockingDialogWait = it
+            handler.removeCallbacks(accountRecoveryTimeout)
+            if (accountRecovery?.userRequested == true) screen?.showLogoutFailure()
+            accountRecovery = null
+            if (dialog?.transcriptionFailed == true) {
+                val message = getString(R.string.grok_transcription_failed)
+                if (!interruptNativeDictation(state, message)) {
+                    state.notice = message
+                    state.changed()
+                }
+            }
+        }
+        unexpectedScreenSince = 0L
+        wasGrok = true
+        handler.removeCallbacks(lostWindow)
+
+        val homeChat = nodes.control("chat with grok bot")
+        val chatReady = (nodes.composer() != null || nodes.control("start voice chat", "start dictation") != null) &&
+            nodes.stopDictating() == null
+        when (waiting.recovery.nextStep(now, dialog != null, dialog?.ok != null, chatReady, homeChat != null)) {
+            GrokBlockingStep.DISMISS -> dialog?.ok.press()
+            GrokBlockingStep.OPEN_CHAT -> homeChat.press()
+            GrokBlockingStep.REOPEN -> reopenGrokAfterDialog(host, waiting, state)
+            GrokBlockingStep.RESUMED -> {
+                clearBlockingDialogWait()
+                if (screen == null && pending == null && signInHandoff == null && accountRead == null) {
+                    pending = GrokAction.ENTER
+                    deadline(18_000)
+                }
+                return false
+            }
+            GrokBlockingStep.STALLED -> showDialogRecoveryFailure(host, waiting)
+            GrokBlockingStep.WAIT -> Unit
+        }
+        if (!waiting.stalled) retryControls(250)
+        return true
+    }
+
+    private fun reopenGrokAfterDialog(
+        host: android.widget.FrameLayout,
+        waiting: BlockingDialogWait,
+        state: Conversation,
+    ) {
+        val launch = grokLaunchIntent(restart = true)
+        if (launch == null) {
+            showDialogRecoveryFailure(host, waiting)
+            return
+        }
+        interruptNativeDictation(state, getString(R.string.grok_transcription_failed))
+        resetCommand()
+        followUp = null
+        voiceControl = null
+        voiceStartRequested = false
+        voiceEndedRequested = false
+        state.voice = null
+        state.changed()
+        val cover = blockingDialogCover(host, waiting)
+        cover.showConnecting(getString(R.string.grok_dialog_reopening))
+        // Recreate Grok Bot’s activity stack while the opaque Oxtak cover is already drawn.
+        cover.postOnAnimation {
+            cover.postOnAnimation reopen@{
+                if (blockingDialogWait !== waiting || windowContent !== host) return@reopen
+                if (openGrok(launch)) queue(interactive = true)
+                else showDialogRecoveryFailure(host, waiting)
+            }
+        }
+    }
+
+    private fun interruptNativeDictation(state: Conversation, notice: String): Boolean {
+        if (dictation == null && pending != GrokAction.DICTATE) return false
+        dictation?.let { capture -> state.draft = capture.oxtakDraft }
+        deferredAction = null
+        resumeCallAfterDictation = false
+        finishDictation(state, notice)
+        return true
+    }
+
+    private fun blockingDialogCover(host: android.widget.FrameLayout, waiting: BlockingDialogWait): StartupCover =
+        waiting.cover ?: StartupCover(this).apply {
+            isClickable = true
+            host.addView(this, android.widget.FrameLayout.LayoutParams(-1, -1))
+            waiting.cover = this
+        }
+
+    private fun showDialogRecoveryFailure(host: android.widget.FrameLayout, waiting: BlockingDialogWait) {
+        if (waiting.stalled) return
+        waiting.stalled = true
+        blockingDialogCover(host, waiting).showFailure(
+            getString(R.string.grok_dialog_reopen_failed), getString(R.string.grok_update_back_to_watch),
+            ::returnToWatchFromNotice,
+        )
+    }
+
+    private fun clearBlockingDialogWait() {
+        blockingDialogWait?.cover?.let { (it.parent as? android.widget.FrameLayout)?.removeView(it) }
+        blockingDialogWait = null
+        unexpectedScreenSince = 0L
+    }
+
+    private class BlockingDialogWait(val recovery: GrokBlockingRecovery) {
+        var cover: StartupCover? = null
+        var stalled = false
+    }
+
+    private fun observeGrokUpdate(nodes: List<AccessibilityNodeInfo>): Boolean {
+        val host = windowContent ?: return false
+        if (watchUnavailable()) return grokUpdate != null
+        val activeRoot = rootInActiveWindow
+        val activePackage = activeRoot?.packageName?.toString()
+        val prompt = nodes.grokUpdatePrompt() ?: if (activePackage == PLAY_STORE &&
+            (wasGrok || pending == GrokAction.ENTER || grokUpdate != null)) {
+            appNodes(activeRoot, PLAY_STORE).grokUpdatePrompt(PLAY_STORE)
+        } else null
+        val now = SystemClock.uptimeMillis()
+
+        if (prompt == null) {
+            val waiting = grokUpdate ?: return false
+            val foreground = windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+            }?.root?.packageName?.toString()
+            if (foreground != null && foreground != GROK && foreground != PLAY_STORE) {
+                clearGrokUpdate()
+                return false
+            }
+            val composer = nodes.composer()
+            val home = nodes.hasHomeControls()
+            if (foreground != PLAY_STORE && now - waiting.lastSeenAt >= 350 &&
+                (composer != null || home || nodes.showsLoginPage() || nodes.showsAccountSheet())) {
+                clearGrokUpdate()
+                if (pending == GrokAction.ENTER) enteredChat = false
+                if (composer == null && home && pending == null && signInHandoff == null &&
+                    accountRead == null && model?.voice == null) {
+                    enteredChat = false
+                    pending = GrokAction.ENTER
+                    deadline(18_000)
+                }
+                return false
+            }
+            if (now - waiting.lastSeenAt >= 2_000 && waiting.notice == null) {
+                showGrokUpdateNotice(host, waiting, getString(R.string.grok_update_not_resumed))
+            }
+            retryControls(350)
+            return true
+        }
+
+        val waiting = grokUpdate ?: GrokUpdateWait(now).also {
+            grokUpdate = it
+            handler.removeCallbacks(accountRecoveryTimeout)
+            val recovery = accountRecovery
+            accountRecovery = null
+            if (recovery?.userRequested == true) screen?.showLogoutFailure()
+            else if (recovery != null && screen == null) {
+                enteredChat = false
+                pending = GrokAction.ENTER
+                deadline(18_000)
+            }
+        }
+        waiting.lastSeenAt = now
+        unexpectedScreenSince = 0L
+        wasGrok = true
+        handler.removeCallbacks(lostWindow)
+        val later = prompt.later
+        if (later != null && waiting.dismissAttempts < 2 && now >= waiting.nextDismissAt) {
+            waiting.dismissAttempts++
+            waiting.nextDismissAt = now + 1_200
+            later.press()
+        }
+        if (later == null && now - waiting.startedAt >= 650 && now >= waiting.nextDismissAt) {
+            showGrokUpdateNotice(host, waiting, getString(R.string.grok_update_required))
+        } else if (later != null && waiting.dismissAttempts >= 2 && now >= waiting.nextDismissAt) {
+            showGrokUpdateNotice(host, waiting, getString(R.string.grok_update_not_dismissed))
+        }
+        retryControls(if (waiting.notice != null) 1_000 else 250)
+        return true
+    }
+
+    private fun showGrokUpdateNotice(
+        host: android.widget.FrameLayout,
+        waiting: GrokUpdateWait,
+        message: String,
+    ) {
+        if (waiting.message == message) return
+        val cover = waiting.notice ?: StartupCover(this).apply {
+            isClickable = true
+            host.addView(this, android.widget.FrameLayout.LayoutParams(-1, -1))
+            waiting.notice = this
+        }
+        waiting.message = message
+        cover.showFailure(message, getString(R.string.grok_update_back_to_watch), ::returnToWatchFromNotice)
+    }
+
+    private fun returnToWatchFromNotice() {
+        if (performGlobalAction(GLOBAL_ACTION_HOME)) {
+            endSignInHandoff()
+            handler.removeCallbacks(lostWindow)
+            handler.postDelayed(lostWindow, 550)
+        }
+    }
+
+    private fun clearGrokUpdate() {
+        grokUpdate?.notice?.let { cover ->
+            (cover.parent as? android.widget.FrameLayout)?.removeView(cover)
+        }
+        grokUpdate = null
+        unexpectedScreenSince = 0L
+    }
+
+    private class GrokUpdateWait(val startedAt: Long) {
+        var lastSeenAt = startedAt
+        var nextDismissAt = startedAt
+        var dismissAttempts = 0
+        var notice: StartupCover? = null
+        var message: String? = null
+    }
+
     private fun unexpectedScreenTimedOut(): Boolean {
         val now = SystemClock.uptimeMillis()
         if (unexpectedScreenSince == 0L) unexpectedScreenSince = now
@@ -644,8 +923,15 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun recoverUnexpectedGrokScreen(): Boolean {
         if (unconfirmedLogout != null) return false
+        if (accountRead != null) return true
         val root = botRoot() ?: return false
         val nodes = grokNodes(root, includeTranscript = false)
+        if (observeGrokInterruption(nodes)) return true
+        if (nodes.showsAccountSheet()) {
+            nodes.nativeAccountControl("close", "fermer").press()
+            retryControls(550)
+            return true
+        }
         if (nodes.size <= 1 || nodes.showsLoginPage() || nodes.composer() != null || nodes.hasHomeControls()) {
             return false
         }
@@ -704,10 +990,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
                 nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
                 nodes.openSubscriptionAccountMenu() ||
-                    nodes.nativeAccountControl(
-                        "account", "my account", "account menu", "open account menu",
-                        "profile", "open profile", "compte", "profil",
-                    ).press() -> recovery.phase = RecoveryPhase.ACCOUNT_MENU
+                    nodes.accountMenuControl().press() -> recovery.phase = RecoveryPhase.ACCOUNT_MENU
                 nodes.settingsControl().press() -> recovery.phase = RecoveryPhase.SETTINGS
                 else -> backTowardAccountControls(recovery, nodes)
             }
@@ -715,6 +998,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
                 nodes.switchSubscriptionAccountControl().press() -> recovery.phase = RecoveryPhase.SWITCHING_ACCOUNT
                 nodes.settingsControl().press() -> recovery.phase = RecoveryPhase.SETTINGS
+                recovery.userRequested -> scrollAccountSheet(recovery, nodes)
             }
             RecoveryPhase.SETTINGS -> when {
                 nodes.signOutMenuControl().press() -> recovery.phase = RecoveryPhase.SIGNING_OUT
@@ -733,6 +1017,15 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             RecoveryPhase.WAITING_FOR_SIGN_OUT -> Unit
         }
         retryControls(200)
+    }
+
+    private fun scrollAccountSheet(recovery: AccountRecovery, nodes: List<AccessibilityNodeInfo>) {
+        val now = SystemClock.uptimeMillis()
+        if (recovery.accountScrollAttempts >= 6 || now < recovery.nextAccountScrollAt) return
+        val scroll = nodes.accountScroller()?.takeIf { it.isScrollable } ?: return
+        recovery.accountScrollAttempts++
+        recovery.nextAccountScrollAt = now + 600
+        scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
     }
 
     private fun List<AccessibilityNodeInfo>.settingsControl() =
@@ -957,6 +1250,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         var backAttempts = 0
         var nextBackAt = 0L
         var usedSystemBack = false
+        var accountScrollAttempts = 0
+        var nextAccountScrollAt = 0L
     }
 
     private enum class SignInPhase { PREPARING, OPENING_BROWSER, BROWSING, RESUMING, RETURNING }
@@ -979,11 +1274,47 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         speech = SpeechInput(this, state, ui::updateLevel)
     }
 
+    override fun loadAccount() {
+        val state = model ?: return
+        if (accountRequested || signInHandoff != null || accountRecovery != null || unconfirmedLogout != null ||
+            blockingDialogWait != null || pending != null || state.accountLoading ||
+            state.voice != null || state.dictating || state.sending || watchUnavailable()) return
+        accountRead = GrokAccountRead(SystemClock.uptimeMillis())
+        state.accountLoading = true
+        screen?.keepScreenOn = true
+        state.changed()
+        queue(interactive = true)
+    }
+
+    private fun advanceAccountRead(state: Conversation, nodes: List<AccessibilityNodeInfo>, signedOut: Boolean) {
+        val reading = accountRead ?: return
+        if (signedOut) {
+            accountRead = null
+            showAccount()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val restoredChat = reading.advance(nodes, now)
+        if (restoredChat || (state.accountLoading && reading.expired(now))) {
+            state.accountInfo = reading.info
+            state.accountLoading = false
+            screen?.keepScreenOn = false
+            state.changed()
+        }
+        if (restoredChat) {
+            accountRead = null
+            unexpectedScreenSince = 0L
+            queue()
+        } else if (!reading.expired(now)) {
+            retryControls(200)
+        }
+    }
+
     override fun logOut(): Boolean {
         val state = model ?: return false
         if (screen?.showingLogoutConfirmation != true || windowContent == null || accountRequested ||
-            signInHandoff != null || accountRecovery != null || pending != null ||
-            state.sending || state.voice != null || state.dictating || watchUnavailable()) return false
+            signInHandoff != null || accountRecovery != null || accountRead != null || blockingDialogWait != null ||
+            pending != null || state.sending || state.voice != null || state.dictating || watchUnavailable()) return false
         unconfirmedLogout = null
         startAccountRecovery(subscriptionRequired = false, userRequested = true)
         queue(interactive = true)
@@ -996,7 +1327,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     override fun perform(action: GrokAction) {
         val state = model ?: return
-        if (state.dictating) return
+        if (state.dictating || accountRead != null || blockingDialogWait != null) return
         if (action == GrokAction.VOICE && deferUntilReady(state, action)) return
         if (state.voice != null && action in navigation) {
             state.notice = "End the call before switching conversations."
@@ -1182,8 +1513,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     override fun dictate() {
         val state = model ?: return
-        if (state.voice != null || state.dictating || deferUntilReady(state, GrokAction.DICTATE) ||
-            pending != null) return
+        if (blockingDialogWait != null || state.voice != null || state.dictating ||
+            deferUntilReady(state, GrokAction.DICTATE) || pending != null) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             speech?.start()
@@ -1689,6 +2020,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         signInHandoff = null
         accountRecovery = null
         unconfirmedLogout = null
+        accountRead = null
+        grokUpdate = null
+        blockingDialogWait = null
         unexpectedScreenSince = 0L
         accountRequested = false
         speech?.cancel()

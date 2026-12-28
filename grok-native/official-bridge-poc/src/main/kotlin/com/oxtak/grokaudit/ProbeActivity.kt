@@ -129,12 +129,12 @@ internal class ProbeActivity : Activity() {
             }
             return
         }
-        val intent = packageManager.getLaunchIntentForPackage(GROK)
+        val intent = grokLaunchIntent(restart = fromWatchface)
         if (intent == null) {
             showSetup("The official Grok Bot app isn’t available.")
             return
         }
-        if (!service.prepare()) {
+        if (!service.prepare(fromWatchface = fromWatchface)) {
             showSetup("Android couldn’t show the Oxtak screen.")
             return
         }
@@ -143,7 +143,7 @@ internal class ProbeActivity : Activity() {
             window.decorView.postOnAnimation {
                 if (isFinishing || isDestroyed) {
                     service.launchFailed()
-                } else if (openGrok(intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))) {
+                } else if (openGrok(intent)) {
                     launched = true
                     if (fromWatchface) finish()
                 } else {
