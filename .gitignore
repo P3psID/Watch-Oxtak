@@ -2,7 +2,8 @@
 # relay\ (contient un .env avec des clés), tools\ (APK, binaires) et watch-app\ restent hors dépôt.
 /*
 !/.gitignore
-!/HANDOFF-watchface.md
+!/README_INCOMPLET.md
+!/ROM_problemes_a_regler.pdf
 !/watchface/
 !/grok-native/
 !/oxtak-keyboard/
