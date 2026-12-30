@@ -24,7 +24,7 @@ internal class OxtakScreen(
     private val actions: ScreenActions,
 ) : FrameLayout(context) {
     private val body = column()
-    private val homeMark = BotMark(context)
+    private val homeMark = BotPicture(context, state.botAvatar)
     private val homeLogo = FrameLayout(context).apply {
         addView(homeMark, LayoutParams(d(110), d(110), Gravity.CENTER))
     }
@@ -66,7 +66,7 @@ internal class OxtakScreen(
         isVerticalScrollBarEnabled = false
         addView(draftText, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    private val transcript = BubbleList(context)
+    private val transcript = BubbleList(context, state.botAvatar)
     private val note = context.text("", STATUS_TEXT_SIZE_SP, dim)
     private val recordingChoices = row().apply {
         listOf("Resume" to false, "Discard" to true).forEach { (label, discard) ->
@@ -112,7 +112,7 @@ internal class OxtakScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             addView(FrameLayout(context).apply {
                 addView(CallHalo(context), LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                addView(BotMark(context), LayoutParams(d(80), d(80), Gravity.CENTER))
+                addView(BotPicture(context, state.botAvatar), LayoutParams(d(80), d(80), Gravity.CENTER))
             }, lp(d(176), d(176)).apply { topMargin = d(5) })
             addView(clock, lp(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = -d(23) })
             addView(callState, lp(MATCH_PARENT, WRAP_CONTENT))
@@ -407,14 +407,14 @@ internal class OxtakScreen(
     }
 }
 
-private class BubbleList(context: Context) : ListView(context) {
+private class BubbleList(context: Context, avatar: android.graphics.Bitmap?) : ListView(context) {
     private var items = emptyList<Message>()
     private val bubbles = object : BaseAdapter() {
         override fun getCount() = items.size
         override fun getItem(position: Int) = items[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-            (convertView as? Bubble ?: Bubble(context)).apply { bind(getItem(position)) }
+            (convertView as? Bubble ?: Bubble(context, avatar)).apply { bind(getItem(position)) }
     }
     init {
         divider = null
@@ -432,8 +432,8 @@ private class BubbleList(context: Context) : ListView(context) {
     }
 }
 
-private class Bubble(context: Context) : LinearLayout(context) {
-    private val picture = BotMark(context)
+private class Bubble(context: Context, avatar: android.graphics.Bitmap?) : LinearLayout(context) {
+    private val picture = BotPicture(context, avatar)
     private val text = context.text("", 20f).apply {
         maxWidth = (resources.displayMetrics.widthPixels * .67).toInt()
         typeface = Typeface.DEFAULT_BOLD

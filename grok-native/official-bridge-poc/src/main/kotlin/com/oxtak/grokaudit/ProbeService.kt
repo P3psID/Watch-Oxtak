@@ -55,6 +55,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var dictation: BotDictation? = null
     private var acceptWhenRecordingStarts = false
     private var enteredChat = false
+    /** The bot chosen in [BotPicker] for this opening; null until chosen (or when the account has one bot). */
+    private var botChoice: String? = null
+    private var botPicker: BotPicker? = null
+    private var botListSeen: Pair<List<GrokBot>, Long>? = null
+    private val botAvatars by lazy { BotAvatars(this) }
+    private var avatarCaptureTried = false
+    private var capturingAvatars = false
     private var voiceAnchor: Message? = null
     private var wasGrok = false
     private var deferredAction: GrokAction? = null
@@ -495,9 +502,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                     clearLeftover(composer)
                     pending = null
                     handler.removeCallbacks(timedOut)
+                    // Grok Bot opened straight in a chat: take that bot's picture from its header.
+                    if (state.botAvatar == null) nodes.chatBotName()?.let { state.botAvatar = botAvatars.get(it) }
                     attach()
                 } else {
-                    if (!enteredChat) enteredChat = nodes.control("chat with grok bot").press()
+                    enterBotChat(root)
                     retryControls(190)
                 }
             }
@@ -671,7 +680,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         hasLoginCover() || signInControl() != null
 
     private fun List<AccessibilityNodeInfo>.hasHomeControls(): Boolean =
-        control("chat with grok bot", "start voice chat", "start dictation") != null
+        showsBotList() || control("start voice chat", "start dictation") != null
 
     private fun List<AccessibilityNodeInfo>.confirmsSignOut(): Boolean =
         composer() == null && !hasHomeControls() && showsLoginPage()
@@ -716,12 +725,13 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         wasGrok = true
         handler.removeCallbacks(lostWindow)
 
-        val homeChat = nodes.control("chat with grok bot")
+        val root = botRoot()
+        val homeChat = nodes.showsBotList() && chosenBotName(root) != null
         val chatReady = (nodes.composer() != null || nodes.control("start voice chat", "start dictation") != null) &&
             nodes.stopDictating() == null
-        when (waiting.recovery.nextStep(now, dialog != null, dialog?.ok != null, chatReady, homeChat != null)) {
+        when (waiting.recovery.nextStep(now, dialog != null, dialog?.ok != null, chatReady, homeChat)) {
             GrokBlockingStep.DISMISS -> dialog?.ok.press()
-            GrokBlockingStep.OPEN_CHAT -> homeChat.press()
+            GrokBlockingStep.OPEN_CHAT -> openChosenBot(root)
             GrokBlockingStep.REOPEN -> reopenGrokAfterDialog(host, waiting, state)
             GrokBlockingStep.RESUMED -> {
                 clearBlockingDialogWait()
@@ -1270,6 +1280,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val ui = OxtakScreen(this, state, this)
         host.removeAllViews()
         host.addView(ui, android.widget.FrameLayout.LayoutParams(-1, -1))
+        botPicker = null
         screen = ui
         speech = SpeechInput(this, state, ui::updateLevel)
     }
@@ -1294,7 +1305,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         val now = SystemClock.uptimeMillis()
-        val restoredChat = reading.advance(nodes, now)
+        val restoredChat = reading.advance(nodes, now) { openChosenBot() }
         if (restoredChat || (state.accountLoading && reading.expired(now))) {
             state.accountInfo = reading.info
             state.accountLoading = false
@@ -1788,7 +1799,106 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
 
     private fun ensureChat(nodes: List<AccessibilityNodeInfo>) {
-        (nodes.control("close search") ?: nodes.control("chat with grok bot")).press()
+        if (!nodes.control("close search").press()) openChosenBot()
+    }
+
+    /** The bot whose chat Oxtak opens: the one chosen in [BotPicker], else the account's only bot. */
+    private fun chosenBotName(root: AccessibilityNodeInfo?): String? =
+        botChoice ?: grokBots(root).singleOrNull()?.name
+
+    private fun openChosenBot(root: AccessibilityNodeInfo? = botRoot()): Boolean =
+        chosenBotName(root)?.let { openBotChat(root, it) } == true
+
+    /**
+     * Grok Bot shows its bot list: opens the chosen bot, or the only one. With several bots and no
+     * choice yet, shows [BotPicker] and waits for the user (no timeout while they choose).
+     */
+    private fun enterBotChat(root: AccessibilityNodeInfo?) {
+        if (enteredChat || botPicker != null || capturingAvatars) return
+        val bots = grokBots(root)
+        if (botChoice == null) {
+            // Act on a list that stayed the same for half a second, not on a list still filling in.
+            val now = SystemClock.uptimeMillis()
+            val seen = botListSeen
+            if (seen == null || seen.first != bots) {
+                botListSeen = bots to now
+                return
+            }
+            if (now - seen.second < 500) return
+            if (!avatarCaptureTried && bots.isNotEmpty()) {
+                avatarCaptureTried = true
+                val missing = grokBotAvatarBounds(root).filterKeys(botAvatars::needsCapture)
+                if (missing.isNotEmpty()) {
+                    captureAvatars(missing)
+                    return
+                }
+            }
+        }
+        val name = botChoice ?: bots.singleOrNull()?.name
+        if (name != null) {
+            model?.botAvatar = botAvatars.get(name)
+            enteredChat = openBotChat(root, name)
+        } else if (bots.size > 1) {
+            showBotPicker(bots)
+        }
+    }
+
+    /**
+     * Copies the avatars of [targets] (screen bounds per bot) from Grok Bot's bot list. Grok Bot is
+     * under Oxtak's opaque window: the window is hidden for one screenshot (about a fifth of a
+     * second, only when an avatar is missing or more than a week old), then shown again.
+     */
+    private fun captureAvatars(targets: Map<String, android.graphics.Rect>) {
+        val host = windowContent ?: return
+        capturingAvatars = true
+        host.visibility = View.INVISIBLE
+        fun done(screen: android.graphics.Bitmap?) {
+            capturingAvatars = false
+            if (windowContent === host) host.visibility = View.VISIBLE
+            if (screen != null) for ((name, bounds) in targets) botAvatars.save(name, screen, bounds)
+            queue(interactive = true)
+        }
+        // Leave time for the hidden window to leave the screen before the capture.
+        handler.postDelayed({
+            if (windowContent !== host) {
+                done(null)
+                return@postDelayed
+            }
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val buffer = result.hardwareBuffer
+                    val screen = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        ?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                    buffer.close()
+                    done(screen)
+                }
+
+                override fun onFailure(errorCode: Int) = done(null)
+            })
+        }, 150)
+    }
+
+    private fun showBotPicker(bots: List<GrokBot>) {
+        val host = windowContent ?: return
+        pending = null
+        handler.removeCallbacks(timedOut)
+        val picker = BotPicker(this, bots, botAvatars::get, ::chooseBot)
+        host.removeAllViews()
+        host.addView(picker, android.widget.FrameLayout.LayoutParams(-1, -1))
+        botPicker = picker
+    }
+
+    private fun chooseBot(name: String) {
+        val host = windowContent ?: return
+        if (botPicker == null || model == null) return
+        botPicker = null
+        botChoice = name
+        enteredChat = false
+        showStartupCover(host)
+        (host.getChildAt(0) as? StartupCover)?.showConnecting("Opening $name…")
+        pending = GrokAction.ENTER
+        deadline(18_000)
+        queue(interactive = true)
     }
 
     private fun retryControls(delayMillis: Long = 360) {
@@ -2046,6 +2156,11 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         voiceAnchor = null
         wasGrok = false
         enteredChat = false
+        botChoice = null
+        botPicker = null
+        botListSeen = null
+        avatarCaptureTried = false
+        capturingAvatars = false
     }
 
     private class VoiceControls(nodes: List<AccessibilityNodeInfo>) {

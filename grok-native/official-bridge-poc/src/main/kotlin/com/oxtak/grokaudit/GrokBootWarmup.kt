@@ -48,7 +48,6 @@ internal class GrokBootWarmup(private val service: ProbeService) {
     private var completion: ((Boolean) -> Unit)? = null
     private var expiresAt = 0L
     private var returningHome = false
-    private var openedChat = false
     private var launchAccepted = false
     private val startupPrefs by lazy { service.getSharedPreferences("grok_startup", Context.MODE_PRIVATE) }
     private var lastHomeRequest = 0L
@@ -133,10 +132,11 @@ internal class GrokBootWarmup(private val service: ProbeService) {
         val app = root?.packageName?.toString()
         if (!returningHome && app == GROK) {
             val nodes = grokNodes(root, includeTranscript = false)
-            if (nodes.grokUpdatePrompt() != null || nodes.grokBlockingDialog() != null || nodes.composer() != null) {
+            // Grok Bot is loaded once it shows its bot list or a chat. Which bot to open is chosen
+            // later, at the opening from the watch face (see BotPicker).
+            if (nodes.grokUpdatePrompt() != null || nodes.grokBlockingDialog() != null ||
+                nodes.composer() != null || nodes.showsBotList()) {
                 returningHome = true
-            } else if (!openedChat) {
-                openedChat = nodes.control("chat with grok bot").press()
             }
         }
         if (!returningHome && now >= expiresAt) {
@@ -186,7 +186,6 @@ internal class GrokBootWarmup(private val service: ProbeService) {
         val callback = completion
         completion = null
         returningHome = false
-        openedChat = false
         launchAccepted = false
         lastHomeRequest = 0
         homeVisibleAt = 0

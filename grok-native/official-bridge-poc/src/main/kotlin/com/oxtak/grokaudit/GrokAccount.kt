@@ -52,8 +52,8 @@ internal class GrokAccountRead(private val startedAt: Long) {
 
     fun expired(now: Long): Boolean = now - startedAt >= 12_000
 
-    /** Reads the native Account sheet and navigates back to the chat. */
-    fun advance(nodes: List<AccessibilityNodeInfo>, now: Long): Boolean {
+    /** Reads the native Account sheet and navigates back to the chat ([openChat] opens the chosen bot). */
+    fun advance(nodes: List<AccessibilityNodeInfo>, now: Long, openChat: () -> Boolean): Boolean {
         if (now - startedAt >= 7_000) phase = Phase.RETURN_TO_CHAT
         val sheet = nodes.accountScroller()
         val chat = nodes.composer() != null && sheet == null
@@ -90,7 +90,7 @@ internal class GrokAccountRead(private val startedAt: Long) {
             Phase.RETURN_TO_CHAT -> if (sheet != null) {
                 nodes.nativeAccountControl("close", "fermer").press()
             } else {
-                nodes.control("chat with grok bot").press()
+                openChat()
             }
         }
         if (moved) nextActionAt = now + 650

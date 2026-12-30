@@ -51,6 +51,8 @@ internal class Conversation {
     var voiceMessages: List<Message> = emptyList()
     var searchHits: List<SearchHit> = emptyList()
     var searchNotice: String? = null
+    /** Picture of the bot Oxtak talks to (see BotAvatars); null shows the Grok Bot mark. */
+    var botAvatar: android.graphics.Bitmap? = null
 
     // Only messages observed during this Oxtak session. Account history stays in Grok.
     private val transcript = ArrayList<Message>()
