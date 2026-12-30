@@ -1039,6 +1039,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val now = SystemClock.uptimeMillis()
         if (recovery.subscriptionRequired || recovery.backAttempts >= 3 || now < recovery.nextBackAt) return false
         if ((cancelDialog && nodes.nativeAccountControl("cancel", "annuler").press()) ||
+            (!cancelDialog && recovery.userRequested && nodes.workspaceMenuControl().press()) ||
             nodes.nativeAccountControl("back", "go back", "close", "retour", "fermer").press()) {
             recovery.backAttempts++
             recovery.nextBackAt = now + 900
@@ -1294,20 +1295,18 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             return
         }
         val now = SystemClock.uptimeMillis()
-        val restoredChat = reading.advance(nodes, now)
-        if (restoredChat || (state.accountLoading && reading.expired(now))) {
-            state.accountInfo = reading.info
-            state.accountLoading = false
-            screen?.keepScreenOn = false
-            state.changed()
-        }
-        if (restoredChat) {
-            accountRead = null
-            unexpectedScreenSince = 0L
-            queue()
-        } else if (!reading.expired(now)) {
+        if (!reading.advance(nodes, now) && !reading.expired(now)) {
             retryControls(200)
+            return
         }
+
+        accountRead = null
+        unexpectedScreenSince = 0L
+        state.accountInfo = reading.info
+        state.accountLoading = false
+        screen?.keepScreenOn = false
+        state.changed()
+        queue()
     }
 
     override fun logOut(): Boolean {

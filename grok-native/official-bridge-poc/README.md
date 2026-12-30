@@ -2,6 +2,12 @@
 
 Ce projet Android Kotlin utilise le paquet officiel `ai.x.grok.bot`. La Joystar AI S11 série ADB `0123456789` a servi aux essais sur Grok Bot 1.31.0 (3590), installé via Google Play.
 
+## Grok Bot 1.34.0 (3848)
+
+Oxtak 1.0.1 ouvre le menu latéral de Grok Bot 1.34.0 pour lire la fiche de compte, puis ferme la fiche et le menu pour revenir au chat. Si la lecture atteint son délai maximal, les commandes d’Oxtak redeviennent disponibles.
+
+Sur la Joystar AI S11, l’APK 1.0.1 a été installé par-dessus Oxtak. L’ouverture depuis le cadran, l’affichage de l’adresse e-mail et de l’utilisation dans le panneau Compte, puis le retour à « Ask » ont été vérifiés avec Grok Bot 1.34.0 (3848). La dictée, les appels, la déconnexion et l’envoi avec réception d’une réponse restent à vérifier sur cette version. Les autres essais décrits ci-dessous datent de Grok Bot 1.31.0.
+
 ## Lancer Oxtak
 
 1. Ouvrir **Oxtak** sur la montre.
@@ -36,6 +42,6 @@ Depuis la racine de Watch-Oxtak, avec le SDK et le JDK configurés dans Android 
 .\watchface\gradlew.bat -p grok-native/official-bridge-poc assembleDebug --offline
 ```
 
-APK généré dans `build/outputs/apk/debug/OxtakGrokProbe-debug.apk`.
+APK généré dans `grok-native/official-bridge-poc/build/outputs/apk/debug/OxtakGrokProbe-debug.apk`. Une mise à jour utilise la même clé de signature que l’installation précédente. Si la clé de débogage du poste est différente, Gradle utilise la clé d’équipe lorsqu’elle se trouve dans `cles/debug.keystore` à la racine du dépôt.
 
 [Liens profonds de Grok Bot](https://docs.grok.com/grok-bot/deep-links)

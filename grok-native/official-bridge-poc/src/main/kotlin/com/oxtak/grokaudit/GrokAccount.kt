@@ -29,6 +29,15 @@ internal fun List<AccessibilityNodeInfo>.showsAccountSheet(): Boolean =
 private fun AccessibilityNodeInfo.isInside(ancestor: AccessibilityNodeInfo): Boolean =
     generateSequence(this) { it.parent }.take(16).any { it == ancestor }
 
+internal fun List<AccessibilityNodeInfo>.workspaceMenuControl(): AccessibilityNodeInfo? {
+    if (workspaceMenuCloseControl() != null) return null
+    val menu = singleOrNull { it.shortId == "ezmode-menu-button" } ?: return null
+    return menu.clickableAncestor() ?: singleOrNull { it.isEnabled && it.isClickable && it.isInside(menu) }
+}
+
+private fun List<AccessibilityNodeInfo>.workspaceMenuCloseControl(): AccessibilityNodeInfo? =
+    singleOrNull { it.shortId == "ezmode-close-rail" && it.isEnabled && it.isClickable }
+
 internal fun List<AccessibilityNodeInfo>.accountInfo(): GrokAccountInfo? {
     val sheet = accountScroller() ?: return null
     val rows = filter { it.isInside(sheet) && !it.isPassword && !it.isEditable }
@@ -56,7 +65,8 @@ internal class GrokAccountRead(private val startedAt: Long) {
     fun advance(nodes: List<AccessibilityNodeInfo>, now: Long): Boolean {
         if (now - startedAt >= 7_000) phase = Phase.RETURN_TO_CHAT
         val sheet = nodes.accountScroller()
-        val chat = nodes.composer() != null && sheet == null
+        val closeWorkspaceMenu = nodes.workspaceMenuCloseControl()
+        val chat = nodes.composer() != null && sheet == null && closeWorkspaceMenu == null
         if (phase == Phase.RETURN_TO_CHAT && chat) return true
         if (now < nextActionAt || expired(now)) return false
 
@@ -70,7 +80,8 @@ internal class GrokAccountRead(private val startedAt: Long) {
                     phase = Phase.READ_ACCOUNT
                     true
                 }
-                chat -> nodes.nativeAccountControl("back", "go back", "retour").press()
+                chat -> (nodes.workspaceMenuControl() ?: nodes.nativeAccountControl("back", "go back", "retour"))
+                    .press()
                 else -> false
             }
             Phase.READ_ACCOUNT -> {
@@ -87,10 +98,10 @@ internal class GrokAccountRead(private val startedAt: Long) {
                     sheet?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
                 }
             }
-            Phase.RETURN_TO_CHAT -> if (sheet != null) {
-                nodes.nativeAccountControl("close", "fermer").press()
-            } else {
-                nodes.control("chat with grok bot").press()
+            Phase.RETURN_TO_CHAT -> when {
+                sheet != null -> nodes.nativeAccountControl("close", "fermer").press()
+                closeWorkspaceMenu != null -> closeWorkspaceMenu.press()
+                else -> nodes.control("chat with grok bot").press()
             }
         }
         if (moved) nextActionAt = now + 650

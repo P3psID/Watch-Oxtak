@@ -9,8 +9,8 @@ android {
         applicationId = "com.oxtak.grokaudit"
         minSdk = 33
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
     // Team key: Oxtak and the watchface MUST be signed with the same key (WARM_GROK is a signature
     // permission), and an update must keep the installed app's key. WatchAI\cles\debug.keystore stays out
