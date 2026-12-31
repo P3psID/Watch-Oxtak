@@ -14,14 +14,15 @@ internal class SpeechInput(
     private val context: Context,
     private val conversation: Conversation,
     private val signal: (Float) -> Unit,
+    private val sendTranscription: (String) -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var before = ""
     private var partial = ""
     private var lastSignal = 0L
-    private val timeout = Runnable { finish() }
-    private val startupTimeout = Runnable { finish(cancel = true, notice = "Grok Bot didn’t open the microphone.") }
+    private val timeout = Runnable { sendRecognizedText() }
+    private val startupTimeout = Runnable { finish(notice = "Grok Bot didn’t open the microphone.") }
 
     fun start() {
         if (conversation.dictating) return
@@ -35,6 +36,7 @@ internal class SpeechInput(
         conversation.notice = null
         conversation.dictating = true
         conversation.dictationListening = false
+        conversation.dictationReady = false
         conversation.changed()
         try {
             val session = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -46,25 +48,30 @@ internal class SpeechInput(
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
         } catch (_: RuntimeException) {
-            finish(cancel = true, notice = "Couldn’t start dictation.")
+            finish(notice = "Couldn’t start dictation.")
         }
     }
 
-    fun accept() {
+    fun send() {
         if (!conversation.dictating || conversation.finalizingDictation) return
         val session = recognizer
         if (session == null) {
-            finish()
-        } else {
-            conversation.finalizingDictation = true
-            conversation.changed()
-            handler.postDelayed(timeout, 2500)
+            sendRecognizedText()
+            return
+        }
+        conversation.finalizingDictation = true
+        conversation.changed()
+        handler.removeCallbacks(startupTimeout)
+        handler.postDelayed(timeout, 2500)
+        try {
             session.stopListening()
+        } catch (_: RuntimeException) {
+            sendRecognizedText()
         }
     }
 
     fun cancel() {
-        if (conversation.dictating) finish(cancel = true)
+        if (conversation.dictating) finish()
     }
 
     private fun listener(session: SpeechRecognizer) = object : RecognitionListener {
@@ -94,16 +101,13 @@ internal class SpeechInput(
         override fun onResults(results: Bundle?) {
             if (recognizer !== session) return
             update(results)
-            // Keep the review controls visible until the wearer confirms or cancels.
-            release()
-            signal(0f)
-            if (conversation.finalizingDictation) finish()
+            recognitionFinished()
         }
 
         override fun onError(error: Int) {
             if (recognizer !== session) return
-            if (conversation.finalizingDictation && partial.isNotBlank()) {
-                finish()
+            if (partial.isNotBlank()) {
+                recognitionFinished()
             } else {
                 val message = when (error) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access to dictate."
@@ -111,7 +115,7 @@ internal class SpeechInput(
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Dictation lost its connection."
                     else -> "Dictation couldn’t finish. Tap the microphone to retry."
                 }
-                finish(cancel = partial.isBlank(), notice = message)
+                finish(notice = message)
             }
         }
     }
@@ -120,19 +124,43 @@ internal class SpeechInput(
         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
         if (text.isNullOrBlank()) return
         partial = text
-        conversation.draft = listOf(before.trimEnd(), partial).filter { it.isNotEmpty() }.joinToString(" ")
-        conversation.changed()
     }
 
-    private fun finish(cancel: Boolean = false, notice: String? = null) {
+    private fun recognitionFinished() {
+        when {
+            conversation.finalizingDictation -> sendRecognizedText()
+            partial.isBlank() -> finish(notice = "No speech was transcribed.")
+            else -> {
+                release()
+                signal(0f)
+                conversation.dictationListening = false
+                conversation.dictationReady = true
+                conversation.changed()
+            }
+        }
+    }
+
+    private fun sendRecognizedText() {
+        val recognized = partial.trim()
+        if (recognized.isEmpty()) {
+            finish(notice = "No speech was transcribed.")
+            return
+        }
+        val message = listOf(before.trimEnd(), recognized).filter { it.isNotEmpty() }.joinToString(" ")
+        finish(message = message)
+    }
+
+    private fun finish(notice: String? = null, message: String? = null) {
         release()
-        if (cancel) conversation.draft = if (notice == null) "" else before
+        before = ""
+        partial = ""
         conversation.dictating = false
         conversation.dictationListening = false
+        conversation.dictationReady = false
         conversation.finalizingDictation = false
         conversation.notice = notice
         signal(0f)
-        conversation.changed()
+        if (message == null) conversation.changed() else sendTranscription(message)
     }
 
     private fun release() {

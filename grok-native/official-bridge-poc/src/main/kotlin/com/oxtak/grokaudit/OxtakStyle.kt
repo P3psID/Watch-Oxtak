@@ -199,7 +199,7 @@ internal class Symbol(
     }
 }
 
-internal class Waveform(context: Context) : View(context) {
+internal class Waveform(context: Context, private val solidColor: Int? = null) : View(context) {
     private val heights = intArrayOf(3, 4, 7, 12, 18, 24, 16, 12, 22, 35, 46, 35, 22, 12, 16, 24, 18, 12, 7, 4, 3)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private var level = 0f
@@ -225,7 +225,7 @@ internal class Waveform(context: Context) : View(context) {
         val amplitude = maxOf(level, restingLevel)
         for (i in heights.indices) {
             val magnitude = 1f + heights[i] * amplitude * .01f * height
-            paint.color = if (i in 6..14) blue else 0xffcbe8ff.toInt()
+            paint.color = solidColor ?: if (i in 6..14) blue else 0xffcbe8ff.toInt()
             val x = (i + 1) * step
             canvas.drawLine(x, center - magnitude, x, center + magnitude, paint)
         }

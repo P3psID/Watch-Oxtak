@@ -2,6 +2,8 @@ package com.oxtak.keyboard
 
 import android.content.Context
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -31,6 +33,9 @@ class OxtakInputMethod : InputMethodService() {
     private var remoteEligible = false
     private var pairingLink: String? = null
     private var displayedQr: Pair<String, Int>? = null
+    private var remoteReopenRequested = false
+    private val main = Handler(Looper.getMainLooper())
+    private val abandonHiddenSession = Runnable { showChoices() }
     private val update: () -> Unit = { refresh() }
 
     override fun onCreate() {
@@ -88,19 +93,33 @@ class OxtakInputMethod : InputMethodService() {
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
         remoteEligible = RelayKeyboardSession.supports(RemoteField.forEditor(info))
-        if (!restarting || mode == Mode.REMOTE) showChoices()
+        if (!restarting || (mode == Mode.REMOTE && !LoginKeyboardSession.resumeUrlEditor(info))) {
+            showChoices()
+        } else if (mode == Mode.REMOTE && !showing && !remoteReopenRequested) {
+            remoteReopenRequested = true
+            requestShowSelf(InputMethodManager.SHOW_IMPLICIT)
+        }
         refresh()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        main.removeCallbacks(abandonHiddenSession)
         showing = true
         refresh()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         showing = false
-        showChoices()
+        if (!finishingInput && mode == Mode.REMOTE && !remoteReopenRequested &&
+            LoginKeyboardSession.canResumeUrlEditor(currentInputEditorInfo)
+        ) {
+            // Fulguris hides the IME just before restarting input on its address bar.
+            // A real dismissal or a failed reopen still ends the session.
+            main.postDelayed(abandonHiddenSession, URL_EDITOR_RESTART_GRACE_MILLIS)
+        } else {
+            showChoices()
+        }
         super.onFinishInputView(finishingInput)
     }
 
@@ -173,10 +192,12 @@ class OxtakInputMethod : InputMethodService() {
     }
 
     private fun startRemote() {
+        remoteReopenRequested = false
         LoginKeyboardSession.start(this, currentInputEditorInfo)
     }
 
     private fun showChoices() {
+        main.removeCallbacks(abandonHiddenSession)
         val wasRemote = mode == Mode.REMOTE
         mode = Mode.CHOICE
         if (wasRemote) LoginKeyboardSession.stop()
@@ -228,6 +249,10 @@ class OxtakInputMethod : InputMethodService() {
         isAllCaps = false
         setText(label)
         setOnClickListener { click() }
+    }
+
+    private companion object {
+        const val URL_EDITOR_RESTART_GRACE_MILLIS = 700L
     }
 }
 
