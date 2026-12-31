@@ -43,10 +43,21 @@ internal class OxtakScreen(
     private val callWave = Waveform(context)
     private val callStage = FrameLayout(context)
     private val composer = FrameLayout(context)
-    private val dictation = DictationScreen(context, actions::cancelDictation, actions::sendDictation)
+    private val wave = Waveform(context)
+    private val listening = context.text("", STATUS_TEXT_SIZE_SP, blue).apply {
+        gravity = Gravity.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        maxLines = 1
+    }
+    private val captureIndicator = column().apply {
+        addView(wave, lp(MATCH_PARENT, d(28)))
+        addView(listening, lp(MATCH_PARENT, WRAP_CONTENT))
+    }
     private val dictate = icon(Glyph.MIC, "Dictate", surface, glyphSize = 35, click = actions::dictate)
     private val call = icon(Glyph.CALL, "Call Grok Bot", blueFill, glyphSize = 34) { perform(GrokAction.VOICE) }
-    private val cancel = icon(Glyph.CLOSE, "Clear draft", surface, glyphSize = 31, click = actions::discardDraft)
+    private val cancel = icon(Glyph.CLOSE, "Cancel", surface, glyphSize = 31) {
+        if (state.dictating) actions.cancelDictation() else actions.discardDraft()
+    }
     private val draftText = context.text("", 16f).apply {
         setPadding(0, d(2), 0, 0)
     }
@@ -71,6 +82,7 @@ internal class OxtakScreen(
     private val speaker = icon(Glyph.SPEAKER, "Speaker", surface, glyphSize = 38) { perform(GrokAction.SPEAKER) }
     private val endCall = icon(Glyph.PHONE, "End call", 0xffed202b.toInt(), glyphSize = 44) { perform(GrokAction.END_CALL) }
     private val send = icon(Glyph.SEND, "Send", blueFill, glyphSize = 31) { perform(GrokAction.SEND) }
+    private val confirm = icon(Glyph.CHECK, "Keep transcription", blueFill, glyphSize = 31) { actions.acceptDictation() }
     private val busy = context.text("•••", 17f, dim).apply {
         contentDescription = "Grok is preparing a reply"
         setPadding(d(25), d(2), 0, d(5))
@@ -95,7 +107,6 @@ internal class OxtakScreen(
         isFocusableInTouchMode = true
         setBackgroundColor(Color.BLACK)
         addView(body, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(dictation, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         // No logo above the conversation: the messages use the whole screen.
         val callContent = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
@@ -141,27 +152,33 @@ internal class OxtakScreen(
 
     private fun buildComposer() {
         composer.addView(draftArea)
-        listOf(dictate, call, cancel, send).forEach { composer.addView(it) }
+        listOf(dictate, call, cancel, send, confirm).forEach { composer.addView(it) }
+        composer.addView(captureIndicator)
     }
 
     private fun renderComposer(inChat: Boolean) {
-        val expanded = state.draft.isNotEmpty()
+        val expanded = state.dictating || state.draft.isNotEmpty()
         val layout = inChat to expanded
         if (layout != composerLayout) {
             composerLayout = layout
-            val homeDraft = expanded && !inChat
+            // Dictating from the home screen: a small logo, and the text box takes all the remaining
+            // height so the transcribed prompt is easy to read. The buttons keep their size.
+            // Dictating in a conversation: the text box takes two thirds of the height, the last
+            // messages stay visible in the remaining third.
+            val dictationScreen = expanded && !inChat
+            val chatDictation = expanded && inChat
             homeLogo.layoutParams = (homeLogo.layoutParams as LinearLayout.LayoutParams).apply {
-                height = d(if (homeDraft) 72 else 225)
+                height = d(if (dictationScreen) 72 else 225)
             }
-            homeLogo.setPadding(0, d(if (homeDraft) 8 else 30), 0, 0)
-            val mark = if (homeDraft) 56 else 110
+            homeLogo.setPadding(0, d(if (dictationScreen) 8 else 30), 0, 0)
+            val mark = if (dictationScreen) 56 else 110
             homeMark.layoutParams = LayoutParams(d(mark), d(mark), Gravity.CENTER)
             composer.background = context.shape(Color.BLACK, if (expanded) 27 else 39, 0xffc7c7c7.toInt(), borderWidth = 2)
             composer.layoutParams = (composer.layoutParams as LinearLayout.LayoutParams).apply {
-                height = if (expanded) 0 else d(78)
+                height = if (dictationScreen || chatDictation) 0 else d(78)
                 weight = when {
-                    homeDraft -> 1f
-                    expanded -> 2f
+                    dictationScreen -> 1f // all the room under the small logo
+                    chatDictation -> 2f   // against the conversation's 1f
                     else -> 0f
                 }
                 leftMargin = d(if (expanded) 21 else 11)
@@ -180,18 +197,51 @@ internal class OxtakScreen(
             call.layoutParams = composerButton(Gravity.END, 59, 10, bottom = false)
             cancel.layoutParams = composerButton(Gravity.START, 52, 8)
             send.layoutParams = composerButton(Gravity.END, 52, 8)
+            confirm.layoutParams = composerButton(Gravity.END, 52, 8)
+            // Wave + "Listening…": as tall as its content. A fixed 52 dp cut the bottom of the 18 sp text.
+            captureIndicator.layoutParams = LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+                leftMargin = d(64)
+                rightMargin = d(64)
+                bottomMargin = d(12)
+            }
         }
-        val text = state.draft.ifEmpty { "Ask" }
-        draftText.alpha = if (expanded) 1f else 0.4f
-        if (draftText.text.toString() != text) draftText.text = text
+        val placeholder = !state.dictating && state.draft.isEmpty()
+        val text = when {
+            state.dictating -> state.draft + "\u258f"
+            state.draft.isNotEmpty() -> state.draft
+            else -> "Ask"
+        }
+        // The "Ask" placeholder at 40 % opacity; dictated text stays fully visible.
+        draftText.alpha = if (placeholder) 0.4f else 1f
+        if (draftText.text.toString() != text) {
+            draftText.text = if (state.dictating) {
+                android.text.SpannableString(text).apply {
+                    setSpan(android.text.style.ForegroundColorSpan(blue), length - 1, length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            } else {
+                text
+            }
+        }
         dictate.visibility = if (expanded) GONE else VISIBLE
         call.visibility = if (expanded) GONE else VISIBLE
         cancel.visibility = if (expanded) VISIBLE else GONE
-        send.visibility = if (expanded) VISIBLE else GONE
+        cancel.contentDescription = if (state.dictating) "Cancel dictation" else "Clear draft"
+        send.visibility = if (expanded && !state.dictating) VISIBLE else GONE
+        confirm.visibility = if (state.dictating) VISIBLE else GONE
+        captureIndicator.visibility = if (state.dictating) VISIBLE else GONE
+        val caption = when {
+            state.finalizingDictation -> "Transcribing…"
+            state.dictationListening -> "Listening…"
+            else -> "Starting…"
+        }
+        if (listening.text != caption) listening.text = caption
+        wave.setRestingLevel(if (state.dictationListening) .55f else 0f)
         setAvailable(dictate, !state.accountLoading)
         setAvailable(call, !state.accountLoading)
         setAvailable(cancel, !state.sending)
         setAvailable(send, !state.sending && state.draft.isNotBlank() && !state.accountLoading)
+        setAvailable(confirm, !state.finalizingDictation)
     }
 
     private fun composerButton(side: Int, diameter: Int, margin: Int, bottom: Boolean = true) =
@@ -218,10 +268,7 @@ internal class OxtakScreen(
         val voiceMode = voice != null
         val inChat = state.messages.isNotEmpty() && !state.showHome
         val panelOpen = accountPanel.visibility == VISIBLE
-        val dictationMode = !voiceMode && state.dictating && !state.savedRecordingPrompt
-        dictation.visibility = if (dictationMode) VISIBLE else GONE
-        if (dictationMode) dictation.bind(state)
-        body.visibility = if (showingLogoutConfirmation || dictationMode) INVISIBLE else VISIBLE
+        body.visibility = if (showingLogoutConfirmation) INVISIBLE else VISIBLE
         body.importantForAccessibility = if (panelOpen) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         val homeActionsVisible = !panelOpen && !showingLogoutConfirmation && !voiceMode && !inChat &&
@@ -236,7 +283,7 @@ internal class OxtakScreen(
         transcript.visibility = if (!voiceMode && inChat) VISIBLE else GONE
         if (!voiceMode && inChat) transcript.submit(state.messages)
         busy.visibility = if (state.sending && inChat && !voiceMode) VISIBLE else GONE
-        composer.visibility = if (voiceMode || state.savedRecordingPrompt) GONE else VISIBLE
+        composer.visibility = if (voiceMode) GONE else VISIBLE
         renderComposer(inChat)
 
         val notice = if (state.savedRecordingPrompt) "Grok Bot has a saved recording." else state.notice.orEmpty()
@@ -282,7 +329,7 @@ internal class OxtakScreen(
         speaker.contentDescription = if (voice.speaker == true) "Turn speaker off" else "Turn speaker on"
     }
 
-    fun updateLevel(rms: Float) = dictation.updateLevel(rms)
+    fun updateLevel(rms: Float) = wave.update(rms)
 
     private fun setAvailable(view: View, available: Boolean) {
         view.isEnabled = available

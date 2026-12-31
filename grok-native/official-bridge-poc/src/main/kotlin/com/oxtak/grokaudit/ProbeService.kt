@@ -37,7 +37,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var unexpectedScreenSince = 0L
     private var speech: SpeechInput? = null
     private var pending: GrokAction? = null
-    private var prompt: OutgoingPrompt? = null
+    private var prompt: String? = null
     private var promptFilled = false
     private var rowsBeforeEditing = emptyList<BotMessageRow>()
     private var replyReceipt: ReplyReceipt? = null
@@ -199,7 +199,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val message = when {
             receipt != null && nodes.liveUpdatesPaused() -> "Grok Bot lost its live connection. Check the watch’s network."
             receipt != null -> "Grok Bot hasn’t exposed a reply yet."
-            prompt?.dictated == true -> "Grok Bot didn’t send your voice message. Tap the microphone to retry."
             else -> "This Grok Bot control is unavailable."
         }
         resetCommand()
@@ -541,8 +540,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun send(nodes: List<AccessibilityNodeInfo>, input: AccessibilityNodeInfo?) {
         val state = model ?: return
-        val outgoing = prompt ?: return
-        val question = outgoing.text
+        val question = prompt ?: return
         if (input == null) {
             ensureChat(nodes)
             retryControls(170)
@@ -551,10 +549,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         if (!promptFilled) {
             val existing = input.readDraft()
             if (!input.isShowingHintText && existing.isNotBlank() && existing != question && existing != stagedDictation) {
-                return fail(
-                    if (outgoing.dictated) "Grok Bot already has another draft. The voice message wasn’t sent."
-                    else "Grok Bot already has another draft. Your message is still here.",
-                )
+                return fail("Grok Bot already has another draft. Your message is still here.")
             }
             rowsBeforeEditing = nodes.visibleBotRows()
             promptFilled = existing == question || input.performAction(
@@ -591,7 +586,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         state.draft = ""
         draftRecovery.edit().remove("draft").remove("native_dictation").apply()
         state.showHome = false
-        state.add(Message(if (outgoing.dictated) "Voice message" else question, fromUser = true))
+        state.add(Message(question, fromUser = true))
         deadline(55_000)
         queue(interactive = true)
     }
@@ -1297,9 +1292,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         host.addView(ui, android.widget.FrameLayout.LayoutParams(-1, -1))
         botPicker = null
         screen = ui
-        speech = SpeechInput(this, state, ui::updateLevel) { message ->
-            if (model === state) beginSend(state, message, dictated = true)
-        }
+        speech = SpeechInput(this, state, ui::updateLevel)
     }
 
     override fun loadAccount() {
@@ -1372,20 +1365,23 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 state.changed()
             }
             GrokAction.MUTE, GrokAction.SPEAKER, GrokAction.END_CALL -> requestVoiceControl(state, action)
-            GrokAction.SEND -> {
-                val draft = state.draft.trim().takeIf { it.isNotBlank() } ?: return
-                beginSend(state, draft, dictated = false)
-            }
-            GrokAction.VOICE -> {
-                if (pending != null || state.sending ||
-                    (state.voice != null && state.voice?.phase != VoicePhase.Unavailable)
-                ) return
+            GrokAction.SEND, GrokAction.VOICE -> {
+                if (pending != null || state.sending) return
+                // A new message or a call: stop following the previous question.
                 followUp = null
+                if (action == GrokAction.SEND) {
+                    val draft = state.draft.trim().takeIf { it.isNotBlank() } ?: return
+                    prompt = draft
+                    state.sending = true
+                }
                 state.notice = null
-                retriedLiveUpdates = false
-                triedDismissRecording = false
-                state.voice = VoiceSession(VoicePhase.Connecting)
-                state.voiceMessages = emptyList()
+                if (action == GrokAction.SEND || action == GrokAction.VOICE) retriedLiveUpdates = false
+                if (action == GrokAction.VOICE) {
+                    if (state.voice != null && state.voice?.phase != VoicePhase.Unavailable) return
+                    triedDismissRecording = false
+                    state.voice = VoiceSession(VoicePhase.Connecting)
+                    state.voiceMessages = emptyList()
+                }
                 state.changed()
                 pending = action
                 deadline(13_000)
@@ -1393,19 +1389,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             }
             else -> Unit
         }
-    }
-
-    private fun beginSend(state: Conversation, text: String, dictated: Boolean) {
-        if (pending != null || state.sending) return
-        followUp = null
-        prompt = OutgoingPrompt(text, dictated)
-        state.sending = true
-        state.notice = null
-        retriedLiveUpdates = false
-        pending = GrokAction.SEND
-        deadline(13_000)
-        state.changed()
-        queue(interactive = true)
     }
 
     override fun searchMessages(query: String) {
@@ -1561,7 +1544,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         state.notice = null
         state.dictating = true
         state.dictationListening = false
-        state.dictationReady = false
         retriedLiveUpdates = false
         pending = GrokAction.DICTATE
         state.changed()
@@ -1595,28 +1577,29 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     override fun cancelDictation() {
         val state = model ?: return
+        draftRecovery.edit().remove("draft").apply()
         when {
             dictation != null -> requestEndDictation(keep = false)
             pending == GrokAction.DICTATE -> {
                 if (state.savedRecordingPrompt) performGlobalAction(GLOBAL_ACTION_BACK)
+                state.draft = ""
                 finishDictation(state)
             }
             else -> speech?.cancel()
         }
     }
 
-    override fun sendDictation() {
-        val state = model ?: return
-        if (!state.dictating || state.finalizingDictation) return
+    override fun acceptDictation() {
         when {
             dictation != null -> requestEndDictation(keep = true)
             pending == GrokAction.DICTATE -> {
+                val state = model ?: return
                 acceptWhenRecordingStarts = true
                 state.finalizingDictation = true
                 state.changed()
                 queue(interactive = true)
             }
-            else -> speech?.send()
+            else -> speech?.accept()
         }
     }
 
@@ -1625,10 +1608,12 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         val capture = dictation ?: return
         if (capture.keep == false || (keep && capture.keep != null)) return
         capture.keep = keep
-        if (!keep) state.dictating = false
+        if (!keep) {
+            state.draft = ""
+            state.dictating = false
+        }
         state.finalizingDictation = keep
         state.dictationListening = false
-        state.dictationReady = false
         state.changed()
         deadline(13_000)
         queue(interactive = true)
@@ -1649,10 +1634,14 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 val cancel = if (keep) null else nodes.control("cancel dictation", "cancel recording")
                 capture.stopIssued = (cancel ?: stop).press()
                 retryControls(170)
-            } else if (!state.dictationListening) {
-                state.dictationListening = true
-                state.dictationReady = false
-                state.changed()
+            } else {
+                val preview = input?.readDraft()?.let { it.removePrefix(capture.nativeDraft).trim() }
+                val combined = preview?.takeIf { it.isNotBlank() }?.let { capture.withTranscription(it) }
+                if (!state.dictationListening || (combined != null && state.draft != combined)) {
+                    state.dictationListening = true
+                    if (combined != null) state.draft = combined
+                    state.changed()
+                }
             }
             return
         }
@@ -1672,13 +1661,15 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 val restored = result == capture.nativeDraft || input.setDraft(capture.nativeDraft)
                 finishDictation(state, if (restored) null else "Oxtak cleared the text. Grok Bot still has its copy.")
             } else if (capture.keep == true && recognized.isNotBlank() && (capture.stopIssued || idle)) {
+                state.draft = capture.withTranscription(recognized)
                 if (capture.nativeDraft.isEmpty()) {
-                    // Grok Bot already owns this text in its editor. Keep it out of Oxtak's visible draft.
+                    // Reuse the native transcription when sending an unedited draft.
                     stagedDictation = result
+                    draftRecovery.edit().putString("draft", state.draft).putString("native_dictation", result).apply()
                 } else {
                     input.setDraft(capture.nativeDraft)
                 }
-                finishDictation(state, message = capture.withTranscription(recognized))
+                finishDictation(state)
             } else if (capture.keep == true && idle) {
                 val now = SystemClock.uptimeMillis()
                 if (capture.idleSince == 0L) capture.idleSince = now
@@ -1688,20 +1679,19 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 }
             } else if (state.dictationListening && idle) {
                 state.dictationListening = false
-                state.dictationReady = recognized.isNotBlank()
+                state.draft = capture.withTranscription(recognized)
                 state.changed()
             }
         }
         if (!capture.wasRecording || capture.keep != null) retryControls(170)
     }
 
-    private fun finishDictation(state: Conversation, notice: String? = null, message: String? = null) {
+    private fun finishDictation(state: Conversation, notice: String? = null) {
         dictation = null
         acceptWhenRecordingStarts = false
         state.savedRecordingPrompt = false
         state.dictating = false
         state.dictationListening = false
-        state.dictationReady = false
         state.finalizingDictation = false
         pending = null
         handler.removeCallbacks(retryControls)
@@ -1712,9 +1702,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             pending = GrokAction.VOICE
             deadline(13_000)
             queue()
-        } else if (message != null) {
-            beginSend(state, message, dictated = true)
-            return
         }
         state.changed()
         runDeferredAction()
@@ -1809,8 +1796,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private fun List<AccessibilityNodeInfo>.stopDictating() =
         control("stop dictation", "stop recording", "stop transcription", "finish dictation", "done dictating",
             "done dictating, review before sending")
-
-    private data class OutgoingPrompt(val text: String, val dictated: Boolean)
 
     private class BotDictation(val oxtakDraft: String, val nativeDraft: String) {
         var keep: Boolean? = null
@@ -1928,9 +1913,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             val input = nodes.composer()
             val nativeDraft = input?.readDraft().orEmpty()
             if (input == null) ensureChat(nodes)
-            else if (start == null && nativeDraft.isNotBlank() && nativeDraft == stagedDictation) {
-                if (input.setDraft("")) stagedDictation = null
-            } else if (start == null && nativeDraft.isNotBlank() && state.draft.isBlank()) {
+            else if (start == null && nativeDraft.isNotBlank() && state.draft.isBlank()) {
                 // Grok Bot replaces its voice button with Send while its editor contains text.
                 val saved = draftRecovery.edit().putString("draft", nativeDraft).commit()
                 if (saved) {
@@ -2111,15 +2094,6 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
 
     private fun resetCommand() {
         handler.removeCallbacks(timedOut)
-        val unsent = prompt?.takeIf { it.dictated }
-        if (unsent != null && (promptFilled || stagedDictation != null)) {
-            val input = grokNodes(botRoot(), includeTranscript = false).composer()
-            val existing = input?.readDraft()
-            if (existing != null && ((promptFilled && existing == unsent.text) || existing == stagedDictation)) {
-                if (input.setDraft("")) stagedDictation = null
-                else stagedDictation = existing
-            }
-        }
         pending = null
         prompt = null
         promptFilled = false

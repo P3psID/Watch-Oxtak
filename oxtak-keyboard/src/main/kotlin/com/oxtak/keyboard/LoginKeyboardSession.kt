@@ -103,21 +103,6 @@ internal object LoginKeyboardSession {
         return running && editor === activeEditor && canUseScreen(context)
     }
 
-    fun canResumeUrlEditor(editor: EditorInfo?): Boolean =
-        editor != null && editor.fieldId > 0 && !editor.packageName.isNullOrBlank() &&
-            RemoteField.forEditor(editor) == RemoteField.WEB_ADDRESS && allows(editor)
-
-    fun resumeUrlEditor(editor: EditorInfo?): Boolean {
-        val previous = activeEditor ?: return false
-        if (editor == null || !canResumeUrlEditor(previous) ||
-            editor.packageName != previous.packageName || editor.fieldId != previous.fieldId ||
-            editor.inputType != previous.inputType || editor.imeOptions != previous.imeOptions
-        ) return false
-
-        activeEditor = editor
-        return true
-    }
-
     private fun canUseScreen(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java).isInteractive &&
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked

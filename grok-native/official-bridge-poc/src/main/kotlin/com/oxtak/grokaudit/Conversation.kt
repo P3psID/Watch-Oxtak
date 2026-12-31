@@ -42,7 +42,6 @@ internal class Conversation {
     var showHome = false
     var dictating = false
     var dictationListening = false
-    var dictationReady = false
     var finalizingDictation = false
     var savedRecordingPrompt = false
     var notice: String? = null
@@ -108,7 +107,7 @@ internal interface ScreenActions {
     fun discardDraft()
     fun resolveSavedRecording(discard: Boolean)
     fun cancelDictation()
-    fun sendDictation()
+    fun acceptDictation()
     fun openAccessibility()
     fun searchMessages(query: String)
     fun pickMessage(hit: SearchHit): Boolean
