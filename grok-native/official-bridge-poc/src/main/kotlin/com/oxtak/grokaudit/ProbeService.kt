@@ -59,9 +59,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     private var botChoice: String? = null
     private var botPicker: BotPicker? = null
     private var botListSeen: Pair<List<GrokBot>, Long>? = null
-    private val botAvatars by lazy { BotAvatars(this) }
-    private var avatarCaptureTried = false
-    private var capturingAvatars = false
+    private var openedFromWatchface = false
+    private var botListRequestedAt = 0L
     private var voiceAnchor: Message? = null
     private var wasGrok = false
     private var deferredAction: GrokAction? = null
@@ -270,9 +269,12 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }
         windowContent = cover
         clearLeftoverDraft = fromWatchface
+        openedFromWatchface = fromWatchface
         if (fromWatchface) draftRecovery.edit().remove("draft").remove("native_dictation").apply()
         pending = GrokAction.ENTER
-        deadline(18_000)
+        // From the watch face Grok Bot may have to start cold (about 10 s before its first screen),
+        // then go back to its bot list.
+        deadline(if (fromWatchface) 30_000 else 18_000)
         return true
     }
 
@@ -482,6 +484,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
             showAccount()
             return
         }
+        botPicker?.let { picker -> refreshBotPicker(picker, root) }
         if (pending == null && replyReceipt == null && followUp == null && state.voice == null && dictation == null) return
         if (handleSavedRecording(nodes, state)) return
         if ((pending == GrokAction.SEND || pending == GrokAction.VOICE ||
@@ -499,12 +502,14 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 if (nodes.control("close search").press()) {
                     queue()
                 } else if (composer != null || nodes.control("start voice chat", "start dictation") != null) {
-                    clearLeftover(composer)
-                    pending = null
-                    handler.removeCallbacks(timedOut)
-                    // Grok Bot opened straight in a chat: take that bot's picture from its header.
-                    if (state.botAvatar == null) nodes.chatBotName()?.let { state.botAvatar = botAvatars.get(it) }
-                    attach()
+                    if (leaveChatForBotList(nodes)) {
+                        retryControls(200)
+                    } else {
+                        clearLeftover(composer)
+                        pending = null
+                        handler.removeCallbacks(timedOut)
+                        attach()
+                    }
                 } else {
                     enterBotChat(root)
                     retryControls(190)
@@ -1174,7 +1179,9 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         handoff.phase = SignInPhase.RESUMING
         cover.visibility = View.VISIBLE
         (cover.getChildAt(0) as? StartupCover)?.showConnecting("Checking login…")
-        waitForSignIn(12_000)
+        // Right after the login Grok Bot is busy (seen on the watch: more than 12 s before its window
+        // drew), so it gets as long as the next step.
+        waitForSignIn(30_000)
         cover.postOnAnimation {
             cover.postOnAnimation resume@{
                 if (signInHandoff !== handoff || handoff.phase != SignInPhase.RESUMING) return@resume
@@ -1192,7 +1199,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         }?.root?.packageName?.toString() ?: windowChangedTo
 
         val returning = handoff.phase == SignInPhase.BROWSING || handoff.phase == SignInPhase.RESUMING
-        if (returning && foreground == GROK) {
+        // Once Oxtak has relaunched Grok Bot after the browser, Grok Bot's own window event is enough:
+        // the browser can stay first in the window list until Grok Bot has drawn its window.
+        val grokBack = foreground == GROK || (handoff.phase == SignInPhase.RESUMING && windowChangedTo == GROK)
+        if (returning && grokBack) {
             windowContent?.visibility = View.VISIBLE
             handoff.phase = SignInPhase.RETURNING
             handoff.checkSignedOutAt = SystemClock.uptimeMillis() + 2_000
@@ -1814,7 +1824,7 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
      * choice yet, shows [BotPicker] and waits for the user (no timeout while they choose).
      */
     private fun enterBotChat(root: AccessibilityNodeInfo?) {
-        if (enteredChat || botPicker != null || capturingAvatars) return
+        if (enteredChat || botPicker != null) return
         val bots = grokBots(root)
         if (botChoice == null) {
             // Act on a list that stayed the same for half a second, not on a list still filling in.
@@ -1825,18 +1835,10 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
                 return
             }
             if (now - seen.second < 500) return
-            if (!avatarCaptureTried && bots.isNotEmpty()) {
-                avatarCaptureTried = true
-                val missing = grokBotAvatarBounds(root).filterKeys(botAvatars::needsCapture)
-                if (missing.isNotEmpty()) {
-                    captureAvatars(missing)
-                    return
-                }
-            }
         }
         val name = botChoice ?: bots.singleOrNull()?.name
         if (name != null) {
-            model?.botAvatar = botAvatars.get(name)
+            botChoice = name
             enteredChat = openBotChat(root, name)
         } else if (bots.size > 1) {
             showBotPicker(bots)
@@ -1844,45 +1846,32 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
     }
 
     /**
-     * Copies the avatars of [targets] (screen bounds per bot) from Grok Bot's bot list. Grok Bot is
-     * under Oxtak's opaque window: the window is hidden for one screenshot (about a fifth of a
-     * second, only when an avatar is missing or more than a week old), then shown again.
+     * After a cold start Grok Bot can reopen straight in its last chat. From the watch face, with no
+     * bot chosen yet, goes back once to Grok Bot's bot list so the user picks the bot ([BotPicker]),
+     * and waits up to 2.5 s for that list; without a Back button or a list, keeps the open chat.
      */
-    private fun captureAvatars(targets: Map<String, android.graphics.Rect>) {
-        val host = windowContent ?: return
-        capturingAvatars = true
-        host.visibility = View.INVISIBLE
-        fun done(screen: android.graphics.Bitmap?) {
-            capturingAvatars = false
-            if (windowContent === host) host.visibility = View.VISIBLE
-            if (screen != null) for ((name, bounds) in targets) botAvatars.save(name, screen, bounds)
-            queue(interactive = true)
+    private fun leaveChatForBotList(nodes: List<AccessibilityNodeInfo>): Boolean {
+        if (!openedFromWatchface || botChoice != null) return false
+        val now = SystemClock.uptimeMillis()
+        if (botListRequestedAt == 0L) {
+            if (!nodes.control("back", "go back").press()) return false
+            botListRequestedAt = now
+            return true
         }
-        // Leave time for the hidden window to leave the screen before the capture.
-        handler.postDelayed({
-            if (windowContent !== host) {
-                done(null)
-                return@postDelayed
-            }
-            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
-                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                    val buffer = result.hardwareBuffer
-                    val screen = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-                        ?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                    buffer.close()
-                    done(screen)
-                }
+        return now - botListRequestedAt < 2_500
+    }
 
-                override fun onFailure(errorCode: Int) = done(null)
-            })
-        }, 150)
+    /** Grok Bot can finish drawing its list after the picker opened (e.g. the primary bot's star). */
+    private fun refreshBotPicker(picker: BotPicker, root: AccessibilityNodeInfo?) {
+        val bots = grokBots(root)
+        if (bots.size > 1 && bots != picker.bots) showBotPicker(bots)
     }
 
     private fun showBotPicker(bots: List<GrokBot>) {
         val host = windowContent ?: return
         pending = null
         handler.removeCallbacks(timedOut)
-        val picker = BotPicker(this, bots, botAvatars::get, ::chooseBot)
+        val picker = BotPicker(this, bots, ::chooseBot)
         host.removeAllViews()
         host.addView(picker, android.widget.FrameLayout.LayoutParams(-1, -1))
         botPicker = picker
@@ -2159,8 +2148,8 @@ internal class ProbeService : AccessibilityService(), ScreenActions {
         botChoice = null
         botPicker = null
         botListSeen = null
-        avatarCaptureTried = false
-        capturingAvatars = false
+        openedFromWatchface = false
+        botListRequestedAt = 0L
     }
 
     private class VoiceControls(nodes: List<AccessibilityNodeInfo>) {

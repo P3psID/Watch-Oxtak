@@ -1,6 +1,5 @@
 package com.oxtak.grokaudit
 
-import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.ArrayDeque
 import java.util.Locale
@@ -108,39 +107,6 @@ internal fun openBotChat(root: AccessibilityNodeInfo?, name: String): Boolean {
     return target.press()
 }
 
-/**
- * Screen bounds of the bot avatars that can be copied cleanly from Grok Bot's bot list: fully on
- * screen and clear of the header, the search bar and the fades along the list's edges.
- */
-internal fun grokBotAvatarBounds(root: AccessibilityNodeInfo?): Map<String, Rect> {
-    var top = 0
-    var bottom = Int.MAX_VALUE
-    val avatars = LinkedHashMap<String, Rect>()
-    forEachGrokNode(root) { node ->
-        val bounds = Rect().also(node::getBoundsInScreen)
-        when (node.shortId) {
-            "sand-page-header", "scroll-edge-fade-top", "paper-fade-top" -> top = maxOf(top, bounds.bottom)
-            "scroll-edge-fade-bottom", "paper-fade-bottom", "roster-search-bar" -> bottom = minOf(bottom, bounds.top)
-        }
-        val name = node.botName() ?: return@forEachGrokNode
-        if (!node.isVisibleToUser) return@forEachGrokNode
-        node.findDescendant { it.contentDescription?.toString().equals("$name avatar", ignoreCase = true) }
-            ?.let { avatar -> avatars[name] = Rect().also(avatar::getBoundsInScreen) }
-    }
-    // The fades are nearly transparent near their inner edge: allow a small overlap.
-    return avatars.filterValues { it.top >= top - FADE_TOLERANCE && it.bottom <= bottom + FADE_TOLERANCE && !it.isEmpty }
-}
-
-private const val FADE_TOLERANCE = 12
-
-/** The bot of the open chat, from its header picture ("<name> avatar"). */
-internal fun List<AccessibilityNodeInfo>.chatBotName(): String? = firstNotNullOfOrNull { node ->
-    val description = node.contentDescription?.toString() ?: return@firstNotNullOfOrNull null
-    if (!description.endsWith(" avatar")) return@firstNotNullOfOrNull null
-    val inHeader = generateSequence(node.parent) { it.parent }.take(4).any { it.shortId == "chat-title-avatar-seat" }
-    if (inHeader) description.removeSuffix(" avatar").trim().takeIf { it.isNotEmpty() } else null
-}
-
 private fun forEachGrokNode(root: AccessibilityNodeInfo?, visit: (AccessibilityNodeInfo) -> Unit) {
     if (root?.packageName?.toString() != GROK) return
     val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -155,20 +121,17 @@ private fun forEachGrokNode(root: AccessibilityNodeInfo?, visit: (AccessibilityN
     }
 }
 
-private fun AccessibilityNodeInfo.hasDescendant(test: (AccessibilityNodeInfo) -> Boolean): Boolean =
-    findDescendant(test) != null
-
-private fun AccessibilityNodeInfo.findDescendant(test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+private fun AccessibilityNodeInfo.hasDescendant(test: (AccessibilityNodeInfo) -> Boolean): Boolean {
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     for (index in 0 until childCount) getChild(index)?.let(queue::addLast)
     var seen = 0
     while (queue.isNotEmpty() && seen < 40) {
         val node = queue.removeFirst()
         seen++
-        if (test(node)) return node
+        if (test(node)) return true
         for (index in 0 until node.childCount) node.getChild(index)?.let(queue::addLast)
     }
-    return null
+    return false
 }
 
 internal fun List<AccessibilityNodeInfo>.composer() = firstOrNull { node ->

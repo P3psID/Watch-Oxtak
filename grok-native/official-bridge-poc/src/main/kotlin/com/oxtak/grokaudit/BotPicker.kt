@@ -2,7 +2,6 @@ package com.oxtak.grokaudit
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
@@ -17,12 +16,7 @@ import android.widget.TextView
  * Shown after each opening from the watch face, before the usual Oxtak screen. The list scrolls
  * when the bots don't fit; a fade at the bottom edge shows that more rows follow.
  */
-internal class BotPicker(
-    context: Context,
-    bots: List<GrokBot>,
-    avatar: (String) -> Bitmap?,
-    choose: (String) -> Unit,
-) : FrameLayout(context) {
+internal class BotPicker(context: Context, val bots: List<GrokBot>, choose: (String) -> Unit) : FrameLayout(context) {
     init {
         setBackgroundColor(Color.BLACK)
         isClickable = true
@@ -32,7 +26,7 @@ internal class BotPicker(
             addView(context.text("Choose a bot", 18f, dim).apply {
                 gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
-            for (bot in bots) addView(row(context, bot, avatar(bot.name)) { choose(bot.name) },
+            for (bot in bots) addView(row(context, bot) { choose(bot.name) },
                 LinearLayout.LayoutParams(-1, context.dp(84)).apply { bottomMargin = context.dp(10) })
         }
         addView(ScrollView(context).apply {
@@ -44,7 +38,7 @@ internal class BotPicker(
         }, LayoutParams(-1, -1).apply { topMargin = context.dp(14) })
     }
 
-    private fun row(context: Context, bot: GrokBot, picture: Bitmap?, onClick: () -> Unit) = LinearLayout(context).apply {
+    private fun row(context: Context, bot: GrokBot, onClick: () -> Unit) = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(context.dp(12), 0, context.dp(16), 0)
@@ -52,19 +46,15 @@ internal class BotPicker(
         contentDescription = if (bot.primary) "${bot.name}, primary bot" else bot.name
         setOnClickListener { onClick() }
 
-        val icon = if (picture != null) {
-            BotPicture(context, picture)
-        } else {
-            TextView(context).apply {
-                text = bot.name.trim().take(1).uppercase()
-                textSize = 26f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = context.shape(avatarColor(bot.name), 99)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-        }
-        addView(icon, LinearLayout.LayoutParams(context.dp(58), context.dp(58)))
+        // The bot's initial on a colored disc: Grok Bot exposes no picture of its bots.
+        addView(TextView(context).apply {
+            text = bot.name.trim().take(1).uppercase()
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = context.shape(avatarColor(bot.name), 99)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(context.dp(58), context.dp(58)))
 
         addView(context.text(bot.name, 24f).apply {
             maxLines = 2
